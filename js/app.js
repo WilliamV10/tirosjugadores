@@ -14,12 +14,21 @@ const App = {
     agendas: {},            // agendas normalizadas por fecha; evita repetir peticiones
     agendaLiga: "todas",
     radar: {},              // resultados por fecha, calculados desde JSON local
+    modelo: null,           // ratings de ataque y defensa (datos/modelo.json)
+    radarMercado: "destaca", // pestaña de mercado abierta en el radar
+    radarLinea: null,       // línea elegida dentro de esa pestaña
+    radarSolo50: true,      // enseñar solo lo que tiene más del 50 % de pasar
     rankings: null,
     vistaProyeccion: "resultado",
   },
 
   init() {
-    FuenteLocal.indice().then((indice) => UI.mostrarFuente(indice));
+    // Los ratings pesan ~140 kB y los necesita cualquier proyeccion: se piden
+    // al arrancar para que ni el radar ni el comparador tengan que esperarlos.
+    Promise.all([FuenteLocal.indice(), FuenteLocal.modelo()]).then(([indice, modelo]) => {
+      this.estado.modelo = modelo;
+      UI.mostrarFuente(indice, modelo);
+    });
     for (const boton of UI.refs.modos().querySelectorAll(".modo")) {
       boton.addEventListener("click", () => this.seleccionarModo(boton.dataset.modo));
     }
@@ -104,19 +113,49 @@ const App = {
     this.estado.radar[fecha] = { cargando: true, resultados: {} };
     this.render();
     const muestra = Number(UI.refs.selector().value) || 10;
+    const modelo = this.estado.modelo || await FuenteLocal.modelo();
+    this.estado.modelo = modelo;
     const resultados = {};
     await Promise.all(ligas.flatMap((liga) => liga.partidos.map(async (partido) => {
       const [filasA, filasB] = await Promise.all([
         FuenteLocal.partidosDeEquipo(partido.local.id),
         FuenteLocal.partidosDeEquipo(partido.visitante.id),
       ]);
-      const calculo = Array.isArray(filasA) && Array.isArray(filasB) ? Logica.radarPartido(filasA, filasB, muestra) : null;
-      resultados[String(partido.eventId)] = calculo ? {
-        ...calculo, partido: `${partido.local.displayName} vs ${partido.visitante.displayName}`, competicion: liga.nombre,
-      } : { mejor: null, confianza: "sin muestra", partido: `${partido.local.displayName} vs ${partido.visitante.displayName}`, competicion: liga.nombre };
+      const contexto = this.contextoModelo(modelo, liga.slug, partido.local.id, partido.visitante.id);
+      contexto.nombreLocal = partido.local.displayName;
+      contexto.nombreVisitante = partido.visitante.displayName;
+      // Con ratings basta con conocer a los dos equipos; las filas solo aportan
+      // las medias descriptivas de tiros que se enseñan en la ficha.
+      const hayMuestra = Array.isArray(filasA) && Array.isArray(filasB);
+      const calculo = contexto.ratings || hayMuestra
+        ? Logica.radarPartido(filasA || [], filasB || [], muestra, contexto)
+        : null;
+      const cabecera = {
+        partido: `${partido.local.displayName} vs ${partido.visitante.displayName}`,
+        competicion: liga.nombre,
+      };
+      resultados[String(partido.eventId)] = calculo
+        ? { ...calculo, ...cabecera }
+        : { mejor: null, confianza: "sin muestra", ...cabecera };
     })));
-    this.estado.radar[fecha] = { cargando: false, resultados };
+    // Se guarda la muestra con la que se calculó: si el usuario cambia el
+    // selector después, la cabecera debe seguir diciendo la verdad.
+    this.estado.radar[fecha] = { cargando: false, resultados, muestra, liga: ligaId, calibracion: modelo?.calibracion || null };
     this.render();
+  },
+
+  /** Lo que el modelo aporta a una proyeccion: las tasas ya calibradas de los
+      dos equipos y el escenario neutral de la competicion, que es la vara con
+      la que se mide la ventaja de cada mercado. Sin modelo devuelve todo a null
+      y Logica cae en las medias encogidas de la muestra. */
+  contextoModelo(modelo, ligaSlug, idLocal, idVisitante) {
+    if (!modelo || typeof Modelo === "undefined") return { ratings: null, neutro: null, base: null };
+    const neutro = Modelo.neutro(modelo, ligaSlug);
+    return {
+      ratings: Modelo.proyectar(modelo, { ligaSlug, idLocal, idVisitante }),
+      neutro,
+      base: neutro,
+    };
   },
 
   fechaLocalYmd(desplazamiento = 0) {
@@ -204,7 +243,7 @@ const App = {
           || respaldo(equipo);
       };
       const [local, visitante] = await Promise.all([resolver(partido.local), resolver(partido.visitante)]);
-      await this.compararEquipos(local, visitante);
+      await this.compararEquipos(local, visitante, { ligaSlug: liga.slug });
     } catch (error) {
       UI.mostrarEstado(`No se pudo analizar el partido: ${error.message}`, { error: true });
     } finally {
@@ -437,7 +476,7 @@ const App = {
     }
   },
 
-  async compararEquipos(equipoA, equipoB) {
+  async compararEquipos(equipoA, equipoB, { ligaSlug = null } = {}) {
     // Los amistosos no dicen nada del rendimiento: fuera de la comparativa
     const ladoA = this.ladoDeEquipo(equipoA, { conAmistosos: false });
     const ladoB = this.ladoDeEquipo(equipoB, { conAmistosos: false });
@@ -470,6 +509,8 @@ const App = {
       this.estado.duelo = {
       a: { ...ladoA, filas: filasA },
       b: { ...ladoB, filas: filasB },
+      // La competicion fija la linea base de goles y la ventaja de campo
+      ligaSlug: ligaSlug || equipoA.defaultLeagueSlug || null,
       cruces: resultado.cruces,
       tramosUsados: resultado.recientes.tramosUsados,
     };
@@ -504,6 +545,9 @@ const App = {
     const visitasB = soloCompeticion(duelo.b.filas).filter((fila) => !fila.enCasa).slice(0, cuantos);
     const cruces = soloCompeticion(duelo.cruces || []);
     const crucesMismaSede = cruces.filter((fila) => fila.enCasa);
+    const contexto = this.contextoModelo(this.estado.modelo, duelo.ligaSlug, duelo.a.id, duelo.b.id);
+    contexto.nombreLocal = duelo.a.equipo.displayName;
+    contexto.nombreVisitante = duelo.b.equipo.displayName;
     const panel = Vistas.panelProyeccion(lado(duelo.a, "a"), lado(duelo.b, "b"), {
       lineaGoles: Number(UI.refs.selectorProyeccionGoles().value),
       lineaCorners: Number(UI.refs.selectorProyeccionCorners().value),
@@ -511,6 +555,8 @@ const App = {
       filasResultadoA: localesA,
       filasResultadoB: visitasB,
       cruces: crucesMismaSede.length >= 2 ? crucesMismaSede : cruces,
+      ...contexto,
+      calibracion: this.estado.modelo?.calibracion || null,
     });
     UI.refs.contenidoProyeccion().replaceChildren(panel);
   },
@@ -575,6 +621,18 @@ const App = {
           alCambiarLiga: (liga) => { this.estado.agendaLiga = liga; },
           radar: this.estado.radar[fecha] || {},
           alGenerarRadar: (liga) => this.generarRadar(liga),
+          mercado: this.estado.radarMercado,
+          linea: this.estado.radarLinea,
+          soloProbables: this.estado.radarSolo50,
+          // Cambiar de mercado, línea o filtro solo repinta: los cálculos ya
+          // están en memoria y no se vuelve a pedir nada.
+          alCambiarMercado: (clave) => {
+            this.estado.radarMercado = clave;
+            this.estado.radarLinea = null; // cada familia tiene sus propias líneas
+            this.render();
+          },
+          alCambiarLinea: (valor) => { this.estado.radarLinea = valor; this.render(); },
+          alCambiarFiltro: (activo) => { this.estado.radarSolo50 = activo; this.render(); },
         },
       );
     } else if (modo === "rankings" && this.estado.rankings) {

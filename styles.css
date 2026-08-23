@@ -785,17 +785,79 @@ tbody tr { transition: background .12s ease; }
 .agenda-radar-boton { min-height: 44px; padding: 0 15px; border: 1px solid color-mix(in srgb, var(--acento) 50%, var(--borde)); border-radius: 11px; color: var(--acento); background: var(--acento-suave); font: 750 12px system-ui; cursor: pointer; }
 .agenda-radar-boton:disabled { opacity: .6; cursor: wait; }
 .radar-panel { border-top: 3px solid var(--acento); }
+/* Resumen de lo analizado, encima de las pestañas. */
+.radar-resumen { margin: 0 0 12px; color: var(--tinta-muted); font-size: 12px; }
+.radar-liga { margin: 0 0 4px; color: var(--tinta); font-size: 18px; font-weight: 700; letter-spacing: -0.01em; }
+
+/* Ayuda plegada: estorba en cuanto se entiende, pero tiene que estar a mano. */
+.radar-ayuda { margin-bottom: 12px; }
+.radar-ayuda > summary { color: var(--tinta-muted); font-size: 11.5px; cursor: pointer; list-style: none; }
+.radar-ayuda > summary::-webkit-details-marker { display: none; }
+.radar-ayuda > summary::before { content: "?"; display: inline-grid; place-items: center; width: 14px; height: 14px; margin-right: 6px; border: 1px solid currentColor; border-radius: 50%; font-size: 9px; vertical-align: -2px; }
+.radar-ayuda > summary:hover { color: var(--acento); }
+.radar-ayuda > summary:focus-visible { outline: 2px solid var(--acento); outline-offset: 3px; border-radius: 4px; }
+.radar-ayuda ul { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 0; padding: 11px 13px; border-radius: 9px; background: var(--superficie-2); list-style: none; }
+.radar-ayuda li { display: flex; flex-wrap: wrap; gap: 6px; font-size: 11.5px; line-height: 1.45; }
+.radar-ayuda li strong { color: var(--tinta); white-space: nowrap; }
+.radar-ayuda li span { flex: 1 1 220px; color: var(--tinta-2); }
+
+/* Pestañas de mercado. Cambiar de pestaña solo repinta: los cálculos ya
+   están en memoria, así que no se vuelve a pedir nada. */
+.radar-pestanas { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+.radar-pestanas button { padding: 6px 12px; border: 1px solid var(--hairline); border-radius: 20px; color: var(--tinta-2); background: var(--superficie); font: inherit; font-size: 11.5px; cursor: pointer; transition: background .12s, color .12s, border-color .12s; }
+.radar-pestanas button:hover { border-color: var(--acento); color: var(--acento); }
+.radar-pestanas button.activa { border-color: transparent; color: #fff; background: var(--acento); font-weight: 600; }
+.radar-pestanas button:focus-visible { outline: 2px solid var(--acento); outline-offset: 2px; }
+
+/* Segunda fila: las líneas de la familia abierta. Más discreta que la primera
+   para que se lea como una subdivisión y no como otro nivel de navegación. */
+.radar-lineas { margin-top: -6px; }
+.radar-lineas button { padding: 4px 10px; border-radius: 7px; font-size: 11px; }
+.radar-lineas button.activa { background: var(--tinta-2); }
+
+.radar-filtro { display: inline-flex; align-items: center; gap: 7px; margin-bottom: 10px; color: var(--tinta-2); font-size: 11.5px; cursor: pointer; }
+.radar-filtro input { width: 15px; height: 15px; margin: 0; accent-color: var(--acento); cursor: pointer; }
+.radar-filtro:hover { color: var(--acento); }
+
+/* Los datos se reexportaron pero los ratings no: hay que avisarlo. */
+.aviso-modelo { margin-left: 7px; padding: 1px 6px; border-radius: 5px; color: var(--malo); background: var(--malo-fondo); font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.03em; }
+
 .radar-lista { display: grid; grid-template-columns: repeat(2, 1fr); align-items: start; gap: 8px; }
 .radar-oportunidad { padding: 0; border: 1px solid var(--hairline); border-radius: 11px; background: var(--superficie-2); }
 .radar-oportunidad > summary { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; padding: 13px; cursor: pointer; list-style: none; }
 .radar-oportunidad > summary::-webkit-details-marker { display: none; }
-.radar-oportunidad > summary > div { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
-.radar-oportunidad > summary > div:last-child { text-align: right; }
-.radar-oportunidad strong { color: var(--tinta); font-size: 12px; }
-.radar-oportunidad span { overflow: hidden; color: var(--tinta-muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+.radar-cabecera { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.radar-partido { overflow: hidden; color: var(--tinta-muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+.radar-titular { color: var(--tinta); font-size: 13px; line-height: 1.25; }
+.radar-etiquetas { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.radar-etiqueta { padding: 2px 6px; border-radius: 5px; color: var(--tinta-muted); background: var(--superficie); font-size: 9.5px; white-space: nowrap; }
+.radar-cifras { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; }
+.radar-prob { color: var(--tinta); font-size: 17px; font-variant-numeric: tabular-nums; line-height: 1; }
+.radar-ventaja { color: var(--tinta-muted); font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.radar-ventaja.sube { color: var(--bueno); font-weight: 700; }
+.radar-ventaja.baja { color: var(--malo); }
+.radar-competicion { overflow: hidden; max-width: 130px; color: var(--tinta-muted); font-size: 9.5px; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) { .radar-lista { grid-template-columns: 1fr; } }
 .radar-detalle-contenido { padding: 0 13px 13px; border-top: 1px solid var(--hairline); }
 .radar-detalle-contenido .ventanas-grid { margin-top: 10px; }
 .radar-ventanas, .distribucion-marcadores { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+
+/* Todas las familias de mercados de un partido. Cada línea enseña tres cosas:
+   qué es, qué probabilidad tiene y cuánto se aparta de la media de su liga. */
+.radar-familias { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin-top: 12px; }
+.radar-familia { padding: 9px 10px; border: 1px solid var(--hairline); border-radius: 9px; background: var(--superficie); }
+.radar-familia-cab { display: flex; flex-direction: column; gap: 2px; margin-bottom: 7px; }
+.radar-familia-cab strong { color: var(--tinta); font-size: 11px; }
+.radar-familia-cab span { color: var(--tinta-muted); font-size: 9.5px; }
+.radar-familia ul { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; }
+.radar-familia li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: baseline; gap: 7px; padding: 3px 5px; border-radius: 6px; }
+.radar-familia li.destaca { background: color-mix(in srgb, var(--acento) 9%, transparent); }
+.radar-familia .radar-mercado { overflow: hidden; color: var(--tinta-2); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+.radar-familia b { color: var(--tinta); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.radar-familia em { min-width: 26px; color: var(--tinta-muted); font-size: 10px; font-style: normal; font-variant-numeric: tabular-nums; text-align: right; }
+.radar-familia em.sube { color: var(--bueno); font-weight: 700; }
+.radar-familia em.baja { color: var(--malo); }
+@media (max-width: 720px) { .radar-familias { grid-template-columns: 1fr; } }
 .radar-ventanas span, .distribucion-marcadores span { padding: 5px 7px; border-radius: 7px; color: var(--tinta-2); background: var(--superficie); font-size: 10px; }
 .comunes-resumen { display: flex; gap: 8px; margin-bottom: 12px; }
 .comunes-resumen span { padding: 7px 10px; border-radius: 8px; color: var(--tinta-2); background: var(--superficie-2); font-size: 11px; font-weight: 700; }
@@ -859,6 +921,9 @@ tbody tr { transition: background .12s ease; }
 .resultado-segmento.empate { background: var(--tinta-muted); }
 .resultado-segmento.b { background: var(--equipo-b); color: #17120a; }
 .advertencia-modelo { padding: 9px 11px; border-left: 3px solid var(--equipo-b); border-radius: 6px; background: color-mix(in srgb, var(--equipo-b) 8%, transparent); }
+/* Acierto real medido por el backtest: se distingue de las notas normales
+   porque es una comprobación, no una advertencia. */
+.nota.calibracion { padding: 9px 11px; border-left: 3px solid var(--acento); border-radius: 6px; background: color-mix(in srgb, var(--acento) 7%, transparent); font-variant-numeric: tabular-nums; }
 
 /* Modal dedicado a la proyeccion */
 .modal-proyeccion {

@@ -72,7 +72,7 @@ const UI = {
     nodo.hidden = !mensaje;
   },
 
-  mostrarFuente(indice) {
+  mostrarFuente(indice, modelo = null) {
     const nodo = this.refs.fuenteDatos();
     if (!nodo) return;
     const punto = this.el("span", { class: "punto-vivo" });
@@ -83,8 +83,17 @@ const UI = {
     }
     const fecha = new Date(indice.generadoEn);
     const textoFecha = Number.isNaN(fecha.getTime()) ? "" : ` · ${fecha.toLocaleString("es-ES")}`;
-    nodo.replaceChildren(punto, `JSON publicado${textoFecha}`);
-    nodo.title = `${Object.keys(indice.competiciones || {}).length} competiciones · ${Object.keys(indice.equipos || {}).length} equipos`;
+    // Los ratings se generan en un segundo paso (bd/generar-modelo.js). Si se
+    // reexportan los datos y se olvida, las proyecciones seguirían usando los
+    // ratings viejos sin decirlo: aquí se dice.
+    const desfasado = modelo?.generadoEn && indice.generadoEn
+      && new Date(modelo.generadoEn) < new Date(indice.generadoEn);
+    nodo.replaceChildren(punto, `JSON publicado${textoFecha}`,
+      ...(desfasado ? [this.el("span", { class: "aviso-modelo" }, ["modelo desfasado"])] : []));
+    nodo.classList.toggle("desfasado", Boolean(desfasado));
+    nodo.title = desfasado
+      ? `Los ratings son del ${new Date(modelo.generadoEn).toLocaleString("es-ES")}, anteriores a estos datos. Ejecuta: node bd/generar-modelo.js`
+      : `${Object.keys(indice.competiciones || {}).length} competiciones · ${Object.keys(indice.equipos || {}).length} equipos`;
   },
 
   limpiar() {

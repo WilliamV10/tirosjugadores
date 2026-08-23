@@ -117,12 +117,13 @@ index.html          estructura de la página
 styles.css          diseño (tokens, modo claro/oscuro automático, móvil)
 js/config.js        URLs, competiciones, alias de países y ajustes de cada modo
 js/formato.js       fechas, números y etiquetas en es-ES
-js/logica.js        parseo, medias, comparación y lecturas — funciones puras, sin DOM ni red
+js/logica.js        parseo, medias, rejilla Poisson y comparación — funciones puras, sin DOM ni red
+js/modelo.js        ratings de ataque y defensa: entrena, proyecta y se serializa a JSON
 js/api.js           llamadas a ESPN + caché de sesión
-js/fuente-local.js  índice y fragmentos JSON publicados desde SQLite
+js/fuente-local.js  índice, fragmentos JSON y modelo publicados desde SQLite
 js/datos.js         orquesta JSON + red y usa ESPN sólo como respaldo/fuente viva
 js/ui.js            piezas de interfaz reutilizables (tarjetas, tablas, gráfico, tooltip)
-js/vistas.js        arma cada una de las cuatro pantallas con esas piezas
+js/vistas.js        arma cada una de las pantallas con esas piezas
 js/app.js           controlador: estado, flujo y render
 ```
 
@@ -197,44 +198,211 @@ volver a consultar ESPN. Un segundo panel muestra precisión de remate, conversi
 gol, goles por tiro a puerta, racha actual sobre la línea, partidos sin rematar y la
 distribución de 0, 1, 2 o 3+ remates en la muestra seleccionada.
 
-En el comparador, el botón **Ver proyección** abre un modal separado para no recargar la
-pantalla principal. Dentro hay cuatro apartados —Resultado, Goles, Córners y Tiros— que se muestran
-uno a la vez, además de sus líneas configurables. La proyección cruza el ataque ponderado de un equipo con
-la defensa ponderada del rival:
+## El modelo de proyección
+
+Todo lo que la aplicación llama «probabilidad» —el 1X2, las líneas de goles, córners y
+tiros a puerta, ambos marcan, el marcador probable y el radar de oportunidades— sale de
+**seis tasas**: goles, córners y tiros a puerta de cada equipo. Una sola rejilla las
+reparte en mercados, de modo que una ficha no puede contradecirse a sí misma.
+
+### De dónde salen esas tasas
+
+`js/modelo.js` mantiene, para cada equipo, un **ataque** y una **defensa** en escala
+logarítmica que se corrigen después de cada partido con el error de la predicción:
 
 ```text
-goles de A = (goles marcados por A + goles recibidos por B) / 2
-córners de A = (córners sacados por A + córners concedidos por B) / 2
-tiros de A = (tiros realizados por A + tiros concedidos por B) / 2
+λ_local     = base_de_la_liga × ataque_local × defensa_visitante × ventaja_de_campo
+λ_visitante = base_de_la_liga × ataque_visitante × defensa_local ÷ ventaja_de_campo
 ```
 
-Se calcula lo mismo para B y se muestran tiros totales y tiros a puerta por separado,
-sus totales combinados, la frecuencia histórica de las líneas
-configuradas de goles y córners y **ambos equipos marcan**, con su cuota justa empírica.
-Todo responde a los filtros actuales de competición, sede y número de partidos.
+La forma multiplicativa resuelve dos cosas que una media de los últimos N partidos no
+puede. Normaliza por el nivel de cada competición —la Liga Profesional Argentina
+promedia 2,02 goles por partido y la KNVB Beker 3,65, así que «1,4 goles a favor»
+significa cosas opuestas en una y otra— y **conecta ligas distintas**: los partidos de
+Libertadores, Champions, Leagues Cup, copas y amistosos que ya están en `datos/` sirven
+de puente y los ratings se propagan por ellos. No hace falta inventar un coeficiente de
+calidad para cada liga.
+
+Dos correcciones más, ambas ajustadas con el backtest:
+
+- **Credibilidad por equipo** (`n / (n + 10)`): un equipo con tres partidos vale casi
+  la media de su liga y se va separando conforme hay evidencia.
+- **Encogimiento del total**: los ratings estiman muy bien *quién* es mejor pero
+  exageran el *ritmo* del partido, así que la suma de las dos tasas se acerca a la
+  línea base de la competición conservando la proporción entre ellas. El 1X2 no se
+  toca y las líneas de goles quedan calibradas.
+
+La ventaja de campo se estima sobre los 33.188 partidos y se ajusta por competición,
+porque en las copas nacionales el local suele ser el equipo pequeño: en la Copa del Rey
+sólo el 27 % de los partidos los gana quien juega en casa.
+
+Los tiros a puerta cumplen dos papeles: tienen su propio par de ratings —con su ritmo de
+aprendizaje, porque promedian 4,2 por equipo frente a 1,35 goles— y además entran
+mezclados al 50 % en el aprendizaje de los goles, ya que predicen el partido siguiente
+algo mejor que los propios goles (0,200 frente a 0,194 de correlación) y la mezcla mejora
+a las dos por separado.
+
+Sobre la rejilla Poisson se aplica la **corrección de Dixon-Coles** (ρ = −0,06) a las
+cuatro casillas de marcador bajo: dos Poisson independientes dan menos 0-0 y 1-1 de los
+que ocurren de verdad.
+
+### El catálogo de mercados
+
+Una ficha del radar no enseña un solo pronóstico: enseña **siete familias**, cada una
+con sus líneas, y todas salen de las mismas cuatro tasas del modelo.
+
+| Familia | Líneas |
+|---|---|
+| Resultado | gana local · empate · gana visitante |
+| Línea de goles | más de 1,5 / 2,5 / 3,5 · menos de 2,5 / 3,5 |
+| Ambos marcan | sí · no |
+| Línea de córners | más de 8,5 / 9,5 / 10,5 / 11,5 |
+| Córners por equipo | más de 3,5 / 4,5 / 5,5 de cada lado |
+| Tiros a puerta | más de 6,5 / 7,5 / 8,5 en total |
+| Tiros a puerta por equipo | más de 2,5 / 3,5 / 4,5 de cada lado |
+
+Cada línea muestra tres cosas: su probabilidad, la del **escenario neutral** de esa
+competición —dos equipos medios— y la diferencia. Medir la ventaja contra ese escenario,
+en vez de contra una frecuencia histórica tabulada mercado a mercado, vale para cualquier
+línea sin tener que anotarla antes y compara peras con peras: las dos cifras salen de la
+misma rejilla.
+
+#### Pestañas de mercado
+
+La vista de oportunidades tiene **una pestaña por familia**, más dos transversales:
+
+- **Lo que destaca** — la opción con más ventaja de cada partido, de cualquier familia.
+  Anuncia un 59 % y acierta un 60 %.
+- **Lo más probable** — la opción con más probabilidad, sin importar si se aparta de la
+  media. Anuncia un 88 % y acierta un 89 %: son los pronósticos más seguros, no los más
+  informativos.
+- **Resultado · Goles · Ambos marcan · Córners · Córners por equipo · Tiros a puerta ·
+  Tiros por equipo** — cada una ordena solo dentro de su familia, así que los mercados
+  compiten contra sus iguales en vez de contra el 1X2.
+
+Cambiar de pestaña **solo repinta**: los cálculos ya están en memoria y no se vuelve a
+pedir nada. Cada fila enseña tres cosas — la probabilidad, cuánto se aparta de la media de
+su liga, y **cuántas veces habría salido en la muestra reciente** (`7/10`, `13/20`). Ese
+último número no entra en el cálculo: está para poder contrastar la cifra con la tabla,
+como el resto de la aplicación.
+
+Antes solo se mostraba un mercado por partido y, al ordenar por ventaja, el 86 % de las
+veces salía un 1X2: los resultados pueden apartarse ±50 puntos de la media de su liga y
+los totales solo ±25, así que aplastaban al resto. Ahora la ficha enseña las siete
+familias y el titular se reparte: resultado 51 %, córners por equipo 22 %, tiros a puerta
+por equipo 13 %, línea de goles 12 %.
+
+#### Dos correcciones que destaparon los mercados por equipo
+
+Los mercados por equipo son un test más exigente que los totales, y sacaron a la luz dos
+errores que el total escondía:
+
+- **Los córners y los tiros a puerta no tenían ventaja de campo.** El local saca 5,18
+  córners por 4,14 del visitante y tira 4,76 veces a puerta por 3,81: un 25 % más en
+  ambos casos. El total salía bien, pero el reparto no. `cornersVisitante+4,5` anunciaba
+  un 50 % y acertaba un 39 %; ahora anuncia 39 % y acierta 39 %.
+- **La ventaja de campo se estimaba promediando logaritmos**, lo que la subestima por la
+  desigualdad de Jensen. Ahora es el cociente de las sumas, y el escenario neutral
+  reproduce la realidad: 1,279 frente a 1,287 empírico en goles, 1,251 frente a 1,251 en
+  córners.
+
+Además, los conteos están **sobredispersos** respecto a Poisson: los córners tienen 1,87
+veces más varianza que su media y los tiros a puerta 1,60 (los goles solo 1,12, y ahí
+Poisson basta). Las líneas por equipo usan una binomial negativa; ignorarlo hacía que las
+líneas por debajo de la media se anunciaran demasiado altas.
+
+Los 29 mercados del catálogo quedan calibrados dentro de 0–2 puntos y todos baten al
+escenario neutral de su competición. Se comprueban de una pasada con `node bd/backtest.js`.
+
+### El radar ordena por ventaja, no por probabilidad
+
+El mercado más probable suele ser simplemente el más común. Un 60 % de «más de 2,5
+goles» en la Eredivisie, donde la tasa base ya es del 60 %, no es un hallazgo. El radar
+calcula la **tasa base de cada mercado en cada competición** y ordena por la diferencia;
+sólo propone lo que se aparta al menos 5 puntos. Los partidos donde nada destaca lo dicen
+en vez de rellenar el hueco con la media.
+
+Ordenar por probabilidad tenía además un efecto perverso: las predicciones más extremas
+son las que más ruido acumulan, así que el orden anterior seleccionaba activamente las
+peor calibradas.
+
+### El modelo se publica, no se calcula en el navegador
+
+`node bd/generar-modelo.js` recorre el histórico, entrena y escribe `datos/modelo.json`
+—unos 140 kB: seis números por equipo más las líneas base de cada competición—. El
+navegador sólo lo hidrata. Recorrer los 21 MB de JSON en cada carga no era viable.
+
+Si `datos/modelo.json` no está disponible, la proyección **sigue funcionando**: cae en
+las medias ponderadas de la muestra, encogidas hacia la línea base. Es peor, y la ficha
+lo dice.
+
+### Backtesting
+
+```bash
+node bd/backtest.js                # el modelo publicado frente a una constante
+node bd/backtest.js --variantes    # compara los pasos del modelo entre sí
+node bd/pruebas_modelo.js          # invariantes: que las probabilidades sumen 100, etc.
+```
+
+El backtest recorre `datos/` en orden cronológico y para cada partido predice usando
+**sólo lo anterior a su fecha**. Sobre los 13.457 partidos desde enero de 2025 con al
+menos 8 encuentros previos de ambos equipos:
+
+| Mercado | Constante | Medias crudas | Ratings |
+|---|---|---|---|
+| 1X2 (log-loss) | 1,0676 | 1,0407 | **1,0051** |
+| Más de 2,5 goles | 0,6931 | 0,6924 | **0,6747** |
+| Ambos marcan | 0,6923 | 0,6958 | **0,6862** |
+| Más de 9,5 córners | 0,6913 | 0,6960 | **0,6848** |
+
+La **pendiente de calibración** —regresión de los goles reales sobre los proyectados,
+donde 1,0 es perfecto— pasa de 0,355 con las medias crudas a 1,102 con los ratings.
+
+Y la curva de calibración del 1X2, que es la promesa que la interfaz enseña:
+
+```text
+anuncia 38 %  ->  acierta 37 %
+anuncia 45 %  ->  acierta 45 %
+anuncia 55 %  ->  acierta 56 %
+anuncia 64 %  ->  acierta 66 %
+anuncia 74 %  ->  acierta 77 %
+```
+
+Esa curva se publica dentro de `datos/modelo.json` y la interfaz la muestra: en lugar de
+la advertencia genérica de antes, las fichas dicen cuánto acierta el modelo de verdad
+cuando anuncia un porcentaje.
+
+**Cualquier cambio en el modelo se acepta o se descarta por lo que mueva estas cifras.**
+Ya ha servido para descartar dos ideas que parecían buenas: el ajuste por
+enfrentamientos directos (no mejora el log-loss, así que su peso está a 0) y los días de
+descanso entre partidos (residuos de +0,02 a −0,04 goles, sin patrón).
+
+### Lo que sigue faltando
+
+- **Tarjetas**: el marcador de ESPN no publica `yellowCards` ni `redCards` a nivel de
+  equipo, aunque sí `foulsCommitted`. Conseguirlas exigiría una petición al resumen de
+  cada partido. Las faltas están y todavía no se usan.
+- **Cobertura de córners desigual**: 100 % en las grandes ligas europeas, 64 % en
+  Ecuador, 53 % en Turquía, 11 % en Paraguay y 2 % en Uruguay. El modelo sólo proyecta
+  córners cuando conoce al menos 3 partidos con datos de cada equipo.
+- **xG, alineaciones, lesiones y cuotas del mercado**: harían falta fuentes que ahora
+  mismo no hay.
+
+En el comparador, el botón **Ver proyección** abre un modal separado para no recargar la
+pantalla principal. Dentro hay cuatro apartados —Resultado, Goles, Córners y Tiros— que
+se muestran uno a la vez, además de sus líneas configurables. Todo responde a los filtros
+actuales de competición, sede y número de partidos.
 
 Las dos tablas de forma reciente del comparador usan un componente reutilizable de
 **tabla paginada**. Enseñan cinco partidos por página, conservan todos los partidos de
 la muestra seleccionada y tienen navegación independiente para cada equipo. Cambiar de
 página opera únicamente sobre los datos en memoria.
 
-El apartado **Resultado** transforma las tasas de gol en porcentajes de victoria local,
-empate y victoria visitante mediante dos distribuciones Poisson independientes. Para
-esta vista usa específicamente la forma de A como local y B como visitante (mínimo 3
-partidos; si no alcanza, usa la muestra general). Los enfrentamientos directos ajustan
-las tasas con un peso progresivo limitado al **15 %**, evitando que partidos antiguos
-dominen la forma reciente. También muestra cuotas justas, marcador más probable, tamaño de
-muestra y peso H2H. Los porcentajes suman 100 %, pero aún no están calibrados mediante
-backtesting y omiten alineaciones, bajas, árbitro, descanso y contexto competitivo.
-Antes de comparar las rachas mide si comparten competición, rivales o enfrentamientos
-directos. Si las muestras están desconectadas, reduce la diferencia entre sus tasas hacia
-un escenario neutral, marca la confianza como baja y **no publica el 1X2 ni el marcador
-probable**; así una racha perfecta en una categoría distinta no se interpreta como fuerza absoluta. Además, la independencia
-Poisson puede desajustar la probabilidad de empates con pocos goles.
-
-> Estas cifras son resúmenes y estimaciones transparentes de la muestra, no xG ni
-> probabilidades calibradas. La cuota justa sirve para comparar una frecuencia con una
-> cuota ofrecida, pero todavía no sustituye un backtesting del modelo.
+> El modelo está calibrado sobre su propio histórico, pero no considera alineaciones,
+> lesiones, sanciones, árbitro ni motivación competitiva, y el fútbol tiene un techo de
+> predictibilidad bajo: un log-loss de 1,01 en el 1X2 está cerca de lo que se puede
+> conseguir sin xG ni cuotas de mercado. Es una referencia estadística, no una
+> recomendación de apuesta.
 
 ## ETL SQLite y datos para GitHub Pages
 

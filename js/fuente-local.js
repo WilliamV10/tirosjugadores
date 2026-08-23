@@ -5,6 +5,24 @@
 const FuenteLocal = {
   _indice: undefined,
   _archivos: new Map(),
+  _modelo: undefined,
+
+  /** Ratings de ataque y defensa ya entrenados (bd/generar-modelo.js).
+      Son ~100 kB frente a los 21 MB del historico completo, asi que se pueden
+      pedir en cada carga. Sin ellos la aplicacion sigue funcionando: la
+      proyeccion cae en las medias encogidas de la muestra. */
+  async modelo() {
+    if (this._modelo !== undefined) return this._modelo;
+    try {
+      const respuesta = await fetch("datos/modelo.json", { cache: "no-cache" });
+      this._modelo = respuesta.ok && typeof Modelo !== "undefined"
+        ? Modelo.hidratar(await respuesta.json())
+        : null;
+    } catch {
+      this._modelo = null;
+    }
+    return this._modelo;
+  },
 
   async indice() {
     if (this._indice !== undefined) return this._indice;
@@ -68,7 +86,8 @@ const FuenteLocal = {
       resultado: propio.goles > rival.goles ? "W" : propio.goles < rival.goles ? "L" : "D",
       cornersFavor: estadistica.corners, cornersContra: contraria.corners,
       tiros: estadistica.tiros, tirosPuerta: estadistica.tirosPuerta,
-      tirosContra: contraria.tiros, posesion: estadistica.posesion,
+      tirosContra: contraria.tiros, tirosPuertaContra: contraria.tirosPuerta,
+      posesion: estadistica.posesion,
     };
   },
 

@@ -45,7 +45,10 @@ const Vistas = {
     const dato = (etiqueta, valor, detalle, clase = "") => UI.el("div", { class: `proyeccion-dato ${clase}`.trim() }, [
       UI.el("span", {}, [etiqueta]), UI.el("strong", {}, [valor]), UI.el("small", {}, [detalle]),
     ]);
-    const resultadoConcluyente = p.resultado && p.resultado.confianza !== "baja";
+    // Con ratings el 1X2 siempre se puede mostrar: la fuerza de los dos equipos
+    // esta medida en la misma escala aunque jueguen en ligas distintas. Sin
+    // ellos se sigue ocultando cuando las rachas no son comparables.
+    const resultadoConcluyente = p.resultado && (p.origen === "ratings" || p.confianza.etiqueta !== "baja");
     const grupos = {
       resultado: resultadoConcluyente ? [
         dato(`Gana · ${ladoA.equipo.displayName}`, porcentaje(p.resultado.victoriaA), cuotaResultado(p.resultado.victoriaA), "a"),
@@ -65,17 +68,22 @@ const Vistas = {
         dato("Ambos marcan", porcentaje(p.probAmbos), frecuencia(p.probAmbos), "central"),
       ],
       corners: [
-        dato(`Córners · ${ladoA.equipo.displayName}`, numero(p.cornersA), "saca A + concede B", "a"),
+        dato(`Córners · ${ladoA.equipo.displayName}`, numero(p.cornersA),
+          p.origen === "ratings" ? `+4,5: ${porcentaje(Logica.probabilidadEquipo(p.cornersA, 4.5, Logica.DISPERSION.corners))}` : "saca A + concede B", "a"),
         dato("Total de córners", numero(p.totalCorners), `+${String(p.lineaCorners).replace(".", ",")}: ${frecuencia(p.probCorners)}`, "central"),
-        dato(`Córners · ${ladoB.equipo.displayName}`, numero(p.cornersB), "saca B + concede A", "b"),
+        dato(`Córners · ${ladoB.equipo.displayName}`, numero(p.cornersB),
+          p.origen === "ratings" ? `+4,5: ${porcentaje(Logica.probabilidadEquipo(p.cornersB, 4.5, Logica.DISPERSION.corners))}` : "saca B + concede A", "b"),
       ],
       tiros: [
         dato(`Tiros · ${ladoA.equipo.displayName}`, numero(p.tirosA), "realizados + concedidos", "a"),
-        dato("Total de tiros", numero(p.totalTiros), "proyección combinada", "central"),
+        dato("Total de tiros", numero(p.totalTiros), "media de la muestra", "central"),
         dato(`Tiros · ${ladoB.equipo.displayName}`, numero(p.tirosB), "realizados + concedidos", "b"),
-        dato(`A puerta · ${ladoA.equipo.displayName}`, numero(p.tirosPuertaA), "media ponderada propia", "a"),
-        dato("Total a puerta", numero(p.totalTirosPuerta), "suma ponderada de ambos", "central"),
-        dato(`A puerta · ${ladoB.equipo.displayName}`, numero(p.tirosPuertaB), "media ponderada propia", "b"),
+        dato(`A puerta · ${ladoA.equipo.displayName}`, numero(p.tirosPuertaA),
+          p.origen === "ratings" ? `+3,5: ${porcentaje(Logica.probabilidadEquipo(p.tirosPuertaA, 3.5, Logica.DISPERSION.tiros))}` : "media ponderada propia", "a"),
+        dato("Total a puerta", numero(p.totalTirosPuerta),
+          p.distribucionTiros ? `+7,5: ${porcentaje(Logica.probabilidadSobre(p.distribucionTiros.totales, 7.5))}` : "suma de ambos", "central"),
+        dato(`A puerta · ${ladoB.equipo.displayName}`, numero(p.tirosPuertaB),
+          p.origen === "ratings" ? `+3,5: ${porcentaje(Logica.probabilidadEquipo(p.tirosPuertaB, 3.5, Logica.DISPERSION.tiros))}` : "media ponderada propia", "b"),
       ],
     };
     const items = grupos[vista] || grupos.goles;
@@ -92,16 +100,37 @@ const Vistas = {
       ])
       : null;
     const contextoResultado = vista === "resultado" && p.resultado
-      ? `Confianza ${p.resultado.confianza} (${Formato.porcentaje(p.resultado.confianzaNumerica)}): ${p.resultado.motivoComparabilidad}. Comparabilidad ${Formato.porcentaje(p.resultado.comparabilidad)} · ${ladoA.equipo.displayName}: ${p.muestraResultadoA} ${p.usaContextoLocal ? "como local" : "generales"} · ${ladoB.equipo.displayName}: ${p.muestraResultadoB} ${p.usaContextoVisita ? "como visitante" : "generales"} · H2H: ${p.resultado.h2h} (peso ${Formato.porcentaje(p.resultado.pesoH2H)}).`
+      ? (p.origen === "ratings"
+        ? `Ratings de ataque y defensa · confianza ${p.confianza.etiqueta} (${Formato.porcentaje(p.confianza.porcentaje)}): ${p.confianza.motivo}. Todos los porcentajes de esta ficha salen de las mismas dos tasas: ${Formato.numero(p.golesA)} y ${Formato.numero(p.golesB)} goles esperados.`
+        : `Sin modelo publicado: medias de la muestra encogidas hacia la media histórica. Confianza ${p.confianza.etiqueta} (${Formato.porcentaje(p.confianza.porcentaje)}): ${p.confianza.motivo} · ${ladoA.equipo.displayName}: ${p.muestraResultadoA} ${p.usaContextoLocal ? "como local" : "generales"} · ${ladoB.equipo.displayName}: ${p.muestraResultadoB} ${p.usaContextoVisita ? "como visitante" : "generales"}.`)
       : null;
     return UI.tarjeta(titulos[vista] || titulos.goles, [
       ...(barraResultado ? [barraResultado] : []),
       UI.el("div", { class: `proyeccion-grid vista-${vista}` }, items),
       UI.el("p", { class: "nota" }, [contextoResultado || "Estimación transparente basada en los partidos filtrados; no es xG ni garantiza un resultado."]),
-      ...(vista === "resultado" ? [UI.el("p", { class: "nota advertencia-modelo" }, [p.resultado?.confianza === "baja"
-        ? "Las rachas pertenecen a contextos poco comparables. El modelo oculta el 1X2 y el marcador probable porque una racha ganadora en una liga distinta no demuestra superioridad absoluta. Se necesitan competición compartida, rivales comunes o H2H suficientes."
-        : "No considera alineaciones, lesiones, sanciones, árbitro, descanso ni motivación competitiva. La independencia Poisson también puede desajustar empates de pocos goles. Es una referencia sin calibración histórica, no una recomendación de apuesta."])] : []),
+      ...this.notaCalibracion(opciones.calibracion, vista),
+      ...(vista === "resultado" ? [UI.el("p", { class: "nota advertencia-modelo" }, [
+        p.origen !== "ratings" && p.confianza.etiqueta === "baja"
+          ? "Las rachas pertenecen a contextos poco comparables y no hay ratings publicados para estos equipos. El modelo oculta el 1X2 porque una racha ganadora en una liga distinta no demuestra superioridad absoluta."
+          : "No considera alineaciones, lesiones, sanciones, árbitro, descanso ni motivación competitiva. Es una referencia estadística, no una recomendación de apuesta."])] : []),
     ], { clase: "proyeccion-panel" });
+  },
+
+  /** Paso 6 del plan: en vez de una advertencia genérica, el acierto real
+      medido por bd/backtest.js sobre la última temporada. */
+  notaCalibracion(calibracion, vista) {
+    // Sólo hay curva medida para los mercados que el backtest evalúa. La vista
+    // de tiros no tiene ninguna, y enseñarle la del 1X2 sería engañoso.
+    const curva = calibracion?.curvas?.[{ resultado: "resultado", goles: "goles", corners: "corners" }[vista]];
+    if (!curva?.length) return [];
+    const tramos = curva.filter((punto) => punto.n >= 100).slice(-3);
+    if (!tramos.length) return [];
+    const texto = tramos
+      .map((punto) => `${Math.round(punto.anuncia)} % → ${Math.round(punto.acierta)} %`)
+      .join(" · ");
+    return [UI.el("p", { class: "nota calibracion" }, [
+      `Comprobado sobre ${calibracion.partidos.toLocaleString("es-ES")} partidos desde ${calibracion.desde}: cuando el modelo anuncia estos porcentajes, acierta estos otros — ${texto}.`,
+    ])];
   },
 
   panelPerfilTiros(perfil, n, etiquetaMetrica) {
@@ -408,6 +437,9 @@ const Vistas = {
   hoy(ligas, alAnalizar, {
     dia = 0, alCambiarDia = () => {}, radar = {}, ligaSeleccionada = "todas",
     alCambiarLiga = () => {}, alGenerarRadar = () => {},
+    mercado = "destaca", alCambiarMercado = () => {},
+    linea = null, alCambiarLinea = () => {},
+    soloProbables = true, alCambiarFiltro = () => {},
   } = {}) {
     const total = ligas.reduce((suma, liga) => suma + liga.partidos.length, 0);
     const pendientes = ligas.reduce((suma, liga) => suma + liga.partidos.filter((p) => p.estado === "pre").length, 0);
@@ -456,29 +488,206 @@ const Vistas = {
       ]),
     ]);
 
-    const oportunidades = Object.values(radar.resultados || {}).filter((r) => r?.mejor)
-      .sort((a, b) => (b.mejor?.probabilidad || 0) - (a.mejor?.probabilidad || 0));
-    const detalleOportunidad = (r) => {
-      const detalle = r.detalle;
+    /* ---------- Radar de oportunidades ----------
+       Una pestaña por familia de mercado y, dentro, una por línea. Antes solo
+       se veía el titular de cada partido y, al ordenar por ventaja, el 86 % de
+       las veces salía un 1X2: los resultados pueden apartarse ±50 puntos de la
+       media de su liga y los totales solo ±25, así que aplastaban al resto.
+       Con pestañas cada mercado se ordena contra sus iguales. */
+    const calculados = Object.values(radar.resultados || {}).filter((r) => r?.mejor);
+    const sinMuestra = Object.values(radar.resultados || {}).filter((r) => r && !r.mejor).length;
+
+    const PESTANAS = [
+      { clave: "destaca", nombre: "Lo que destaca", criterio: "ventaja" },
+      { clave: "probable", nombre: "Lo más probable", criterio: "probabilidad" },
+      { clave: "resultado", nombre: "Resultado", criterio: "ventaja" },
+      { clave: "goles", nombre: "Goles", criterio: "ventaja" },
+      { clave: "ambos", nombre: "Ambos marcan", criterio: "ventaja" },
+      { clave: "corners", nombre: "Córners", criterio: "ventaja" },
+      { clave: "cornersEquipo", nombre: "Córners por equipo", criterio: "ventaja" },
+      { clave: "tiros", nombre: "Tiros a puerta", criterio: "ventaja" },
+      { clave: "tirosEquipo", nombre: "Tiros por equipo", criterio: "ventaja" },
+    ];
+    const pestanaActiva = PESTANAS.find((p) => p.clave === mercado) || PESTANAS[0];
+
+    // Las líneas disponibles salen del primer partido que tenga esa familia:
+    // son las mismas para todos, porque las fija Logica.LINEAS.
+    const familiaEjemplo = calculados
+      .map((r) => (r.familias || []).find((f) => f.clave === pestanaActiva.clave))
+      .find(Boolean);
+    const lineasDisponibles = familiaEjemplo?.lineas || null;
+    const lineaActiva = lineasDisponibles
+      ? (lineasDisponibles.find((l) => l.valor === linea) || lineasDisponibles[Math.min(1, lineasDisponibles.length - 1)])
+      : null;
+
+    /** La opción que representa a un partido en la pestaña y línea abiertas.
+        Con el filtro puesto se enseña el lado que está por encima del 50 %:
+        «más de» y «menos de» son complementarios, así que siempre hay uno. */
+    const opcionDe = (r) => {
+      let candidatas;
+      if (pestanaActiva.clave === "destaca" || pestanaActiva.clave === "probable") {
+        candidatas = (r.familias || []).flatMap((f) =>
+          f.opciones.map((o) => ({ ...o, familia: f.clave, familiaNombre: f.nombre })));
+      } else {
+        const familia = (r.familias || []).find((f) => f.clave === pestanaActiva.clave);
+        if (!familia) return null;
+        const grupo = familia.lineas
+          ? familia.lineas.find((l) => l.valor === lineaActiva?.valor) || familia.lineas[0]
+          : { opciones: familia.opciones };
+        candidatas = grupo.opciones.map((o) => ({ ...o, familia: familia.clave, familiaNombre: familia.nombre }));
+      }
+      const filtradas = soloProbables ? candidatas.filter((o) => o.probabilidad >= 50) : candidatas;
+      if (!filtradas.length) return null;
+      // Con el filtro puesto manda la probabilidad; sin él, la ventaja.
+      const orden = soloProbables || pestanaActiva.criterio === "probabilidad"
+        ? (x, y) => y.probabilidad - x.probabilidad
+        : (x, y) => y.ventaja - x.ventaja;
+      return [...filtradas].sort(orden)[0];
+    };
+
+    const seleccion = calculados
+      .map((r) => ({ r, opcion: opcionDe(r) }))
+      .filter((x) => x.opcion)
+      .sort((x, y) => pestanaActiva.criterio === "probabilidad"
+        ? y.opcion.probabilidad - x.opcion.probabilidad
+        : y.opcion.ventaja - x.opcion.ventaja);
+    const descartados = calculados.length - seleccion.length;
+
+    const signo = (valor) => `${valor >= 0 ? "+" : "−"}${Formato.numero(Math.abs(valor), 0)}`;
+    const pct = (valor) => `${Formato.numero(valor, 0)}%`;
+
+    const filaPestanas = (clase, items, activa, alPulsar, etiqueta) =>
+      UI.el("div", { class: clase, role: "tablist", "aria-label": etiqueta }, items.map((item) => {
+        const esActiva = item.clave === activa;
+        const boton = UI.el("button", {
+          type: "button", role: "tab",
+          class: esActiva ? "activa" : "",
+          "aria-selected": esActiva ? "true" : "false",
+        }, [item.nombre]);
+        boton.addEventListener("click", () => { if (!esActiva) alPulsar(item); });
+        return boton;
+      }));
+
+    const pestanas = filaPestanas("radar-pestanas", PESTANAS, pestanaActiva.clave,
+      (item) => alCambiarMercado(item.clave), "Mercado");
+
+    const pestanasLinea = lineasDisponibles
+      ? filaPestanas("radar-pestanas radar-lineas",
+        lineasDisponibles.map((l) => ({ clave: l.valor, nombre: l.etiqueta })),
+        lineaActiva?.valor,
+        (item) => alCambiarLinea(item.clave), "Línea")
+      : null;
+
+    const interruptor = UI.el("label", { class: "radar-filtro" }, []);
+    const casilla = UI.el("input", { type: "checkbox" });
+    casilla.checked = soloProbables;
+    casilla.addEventListener("change", () => alCambiarFiltro(casilla.checked));
+    interruptor.append(casilla, UI.el("span", {}, ["Solo lo que tiene más del 50 % de pasar"]));
+
+    /* Todas las familias de un partido, dentro del desplegable. */
+    const tablaFamilias = (r) => UI.el("div", { class: "radar-familias" }, (r.familias || []).map((familia) =>
+      UI.el("div", { class: "radar-familia" }, [
+        UI.el("div", { class: "radar-familia-cab" }, [
+          UI.el("strong", {}, [familia.nombre]),
+          UI.el("span", {}, [familia.nota || ""]),
+        ]),
+        UI.el("ul", {}, (familia.lineas || [{ opciones: familia.opciones }]).map((grupo) => {
+          // En el desplegable basta con el lado probable de cada línea
+          const o = [...grupo.opciones].sort((a, b) => b.probabilidad - a.probabilidad)[0];
+          return UI.el("li", { class: o.ventaja >= 5 ? "destaca" : "" }, [
+            UI.el("span", { class: "radar-mercado" }, [o.nombre]),
+            UI.el("b", {}, [pct(o.probabilidad)]),
+            UI.el("em", {
+              class: o.ventaja >= 5 ? "sube" : o.ventaja <= -5 ? "baja" : "",
+              title: `La media de esta competición es ${pct(o.base)}`,
+            }, [signo(o.ventaja)]),
+          ]);
+        })),
+      ])));
+
+    const fichaOportunidad = ({ r, opcion }) => {
+      const historico = opcion.historico;
       const distribucion = r.distribucionGoles;
+      const etiquetas = [
+        historico && historico.n
+          ? `${historico.veces}/${historico.n} en su muestra reciente`
+          : "sin historial comparable",
+        `media de la liga ${pct(opcion.base)}`,
+        `confianza ${r.confianza}`,
+      ];
       return UI.el("details", { class: "radar-oportunidad" }, [
         UI.el("summary", {}, [
-          UI.el("div", {}, [UI.el("strong", {}, [r.partido]), UI.el("span", {}, [r.competicion])]),
-          UI.el("div", {}, [UI.el("strong", {}, [r.mejor?.mercado || "Sin mercado"]), UI.el("span", {}, [`${Formato.numero(r.mejor?.probabilidad || 0, 0)}% · calidad ${Formato.numero(detalle?.calidad || 0, 0)}`])]),
+          UI.el("div", { class: "radar-cabecera" }, [
+            UI.el("span", { class: "radar-partido" }, [r.partido]),
+            UI.el("strong", { class: "radar-titular" }, [opcion.nombre]),
+            UI.el("div", { class: "radar-etiquetas" }, etiquetas.map((texto) =>
+              UI.el("span", { class: "radar-etiqueta" }, [texto]))),
+          ]),
+          UI.el("div", { class: "radar-cifras" }, [
+            UI.el("strong", { class: "radar-prob" }, [pct(opcion.probabilidad)]),
+            UI.el("span", {
+              class: opcion.ventaja >= 5 ? "radar-ventaja sube" : opcion.ventaja <= -5 ? "radar-ventaja baja" : "radar-ventaja",
+            }, [`${signo(opcion.ventaja)} sobre la media`]),
+            UI.el("span", { class: "radar-competicion" }, [r.competicion]),
+          ]),
         ]),
         UI.el("div", { class: "radar-detalle-contenido" }, [
           UI.el("div", { class: "ventanas-grid" }, [
-            ["Confianza", r.confianza], ["Consenso", detalle?.consenso || "–"], ["Estabilidad", `${Formato.numero(detalle?.estabilidad || 0, 0)}%`], ["Rango de goles", distribucion?.rango || "–"],
+            ["Goles esperados", `${Formato.numero(r.golesA)} – ${Formato.numero(r.golesB)}`],
+            ["Rango de goles", distribucion?.rango || "–"],
+            ["Córners", Number.isFinite(r.totalCorners) ? Formato.numero(r.totalCorners) : "–"],
+            ["Tiros a puerta", Number.isFinite(r.totalTirosPuerta) ? Formato.numero(r.totalTirosPuerta) : "–"],
           ].map(([k, v]) => UI.el("div", {}, [UI.el("strong", {}, [String(v)]), UI.el("span", {}, [k])]))),
-          ...(detalle?.contradiccion ? [UI.el("p", { class: "advertencia-modelo" }, ["Señal contradictoria: los dos equipos apoyan este mercado con frecuencias muy diferentes."])] : []),
-          UI.el("div", { class: "radar-ventanas" }, (detalle?.ventanas || []).map((v) => UI.el("span", {}, [`${v.n}: ${Formato.numero(v.combinado ?? 0, 0)}% (${Formato.numero(v.a ?? 0, 0)}/${Formato.numero(v.b ?? 0, 0)})`]))),
-          ...(distribucion ? [UI.el("div", { class: "distribucion-marcadores" }, distribucion.marcadores.map((m) => UI.el("span", {}, [`${m.marcador} · ${Formato.numero(m.probabilidad, 1)}%`])))] : []),
+          UI.el("p", { class: "nota" }, [`Ratings de ataque y defensa · ${r.motivoConfianza}.`]),
+          tablaFamilias(r),
+          ...(distribucion?.marcadores ? [UI.el("div", { class: "distribucion-marcadores" },
+            distribucion.marcadores.map((m) => UI.el("span", {}, [`${m.marcador} · ${Formato.numero(m.probabilidad, 1)}%`])))] : []),
         ]),
       ]);
     };
-    const panelRadar = oportunidades.length ? UI.tarjeta("Radar de oportunidades", [
-      UI.el("p", { class: "nota" }, ["Ordenado por la frecuencia más alta de la muestra local. Es una señal estadística, no una garantía."]),
-      UI.el("div", { class: "radar-lista" }, oportunidades.slice(0, 8).map(detalleOportunidad)),
+
+    // El tramo alto de la curva es el que importa aquí: es donde caen las
+    // oportunidades que se muestran arriba.
+    const tramoAlto = (radar.calibracion?.curvas?.resultado || []).filter((p) => p.n >= 100).at(-1);
+    const notaCalibrada = tramoAlto
+      ? `Comprobado sobre ${radar.calibracion.partidos.toLocaleString("es-ES")} partidos desde ${radar.calibracion.desde}: cuando anuncia un ${Math.round(tramoAlto.anuncia)} % acierta un ${Math.round(tramoAlto.acierta)} %.`
+      : "Es una señal estadística, no una garantía.";
+    const explicacion = pestanaActiva.criterio === "probabilidad"
+      ? "El mercado con más probabilidad de cada partido, sin importar si se aparta de la media. Son los pronósticos más seguros, no los más informativos."
+      : "Ordenado por cuánto se aparta cada mercado de la media de su competición: un 60 % en una liga que ya promedia el 60 % no es un hallazgo.";
+
+    const muestraActual = radar.muestra || Number(UI.refs.selector().value) || 10;
+    const ligaDelRadar = ligas.find((liga) => liga.id === radar.liga);
+
+    // Qué significan las dos cifras de cada fila. Va plegado porque estorba en
+    // cuanto se entiende, pero tiene que estar a mano la primera vez.
+    const ayuda = UI.el("details", { class: "radar-ayuda" }, [
+      UI.el("summary", {}, ["Cómo leer estas señales"]),
+      UI.el("ul", {}, [
+        ["El porcentaje", "lo que el modelo estima para este partido, a partir de los ratings de ataque y defensa de los dos equipos."],
+        ["«sobre la media»", "cuánto se aparta de lo que saldría en un partido entre dos equipos medios de esa misma competición. Es la parte informativa: sin ella, un 60 % puede ser simplemente lo normal en esa liga."],
+        ["«7/10»", "cuántas veces habría salido en los últimos partidos de los equipos implicados. No entra en el cálculo; sirve para contrastar la cifra con la tabla."],
+        ["Más de / menos de", "con el filtro del 50 % puesto se enseña el lado probable de cada línea. Los dos son complementarios: si «más de 2,5» es el 40 %, «menos de 2,5» es el 60 %."],
+      ].map(([que, texto]) => UI.el("li", {}, [UI.el("strong", {}, [que]), UI.el("span", {}, [texto])]))),
+    ]);
+
+    const panelRadar = calculados.length ? UI.tarjeta("Oportunidades", [
+      ...(ligaDelRadar ? [UI.el("h3", { class: "radar-liga" }, [ligaDelRadar.nombre])] : []),
+      UI.el("p", { class: "radar-resumen" }, [
+        `${calculados.length} ${calculados.length === 1 ? "partido analizado" : "partidos analizados"}`
+        + ` · ${sinMuestra} sin datos suficientes · últimos ${muestraActual} de cada equipo`,
+      ]),
+      pestanas,
+      ...(pestanasLinea ? [pestanasLinea] : []),
+      interruptor,
+      ayuda,
+      UI.el("p", { class: "nota" }, [`${explicacion} ${notaCalibrada}`]),
+      seleccion.length
+        ? UI.el("div", { class: "radar-lista" }, seleccion.slice(0, 12).map(fichaOportunidad))
+        : UI.el("p", { class: "nota" }, ["Ningún partido llega al 50 % en este mercado."]),
+      ...(descartados ? [UI.el("p", { class: "nota" }, [
+        `${descartados} ${descartados === 1 ? "partido queda" : "partidos quedan"} fuera: ninguna opción de este mercado llega al 50 %.`,
+      ])] : []),
     ], { clase: "radar-panel" }) : null;
 
     const primeraAbierta = Math.max(0, ligas.findIndex((liga) => liga.partidos.some((p) => p.estado === "in")));
@@ -496,8 +705,18 @@ const Vistas = {
         boton.addEventListener("click", () => alAnalizar(partido, liga));
         const datoRadar = radar.resultados?.[String(partido.eventId)];
         const radarPartido = datoRadar ? [
-          UI.el("strong", {}, [datoRadar.mejor?.mercado || "Sin señal clara"]),
-          UI.el("span", {}, [datoRadar.mejor ? `${Formato.numero(datoRadar.mejor.probabilidad, 0)}% · ${datoRadar.confianza}` : "muestra insuficiente"]),
+          UI.el("strong", {}, [
+            datoRadar.hayVentaja ? datoRadar.mejor.nombre
+              : datoRadar.mejor ? "Nada por encima de la media"
+                : "Sin señal clara",
+          ]),
+          UI.el("span", {}, [
+            datoRadar.hayVentaja
+              ? `${Formato.numero(datoRadar.mejor.probabilidad, 0)}% · +${Formato.numero(datoRadar.mejor.ventaja, 0)} sobre la liga`
+              : datoRadar.mejor
+                ? `el mejor mercado se queda en la media · ${datoRadar.confianza}`
+                : "muestra insuficiente",
+          ]),
         ] : radar.cargando ? [UI.el("strong", {}, ["Calculando…"]), UI.el("span", {}, ["datos JSON locales"])] : [
           UI.el("strong", {}, ["Forma + H2H"]), UI.el("span", {}, ["informe bajo demanda"]),
         ];
