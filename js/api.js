@@ -84,12 +84,11 @@ const Api = {
     return this._jsonOpcional(url);
   },
 
-  /** Marcador de una liga en un rango "YYYYMMDD-YYYYMMDD".
-      Devuelve hasta 300 partidos CON estadisticas (corners, tiros, posesion)
-      en una sola peticion: es la via barata, en vez de pedir partido a partido. */
-  marcador(liga, rango) {
+  /** Marcador de una liga para un mes "YYYYMM" (o un día "YYYYMMDD").
+      ESPN dejó de aceptar rangos con guion en septiembre de 2026. */
+  marcador(liga, periodo) {
     if (Cache.ligasMuertas.has(liga)) return Promise.resolve(null);
-    const url = `${CONFIG.sitioBase}/apis/site/v2/sports/soccer/${encodeURIComponent(liga)}/scoreboard?dates=${rango}&limit=300`;
+    const url = `${CONFIG.sitioBase}/apis/site/v2/sports/soccer/${encodeURIComponent(liga)}/scoreboard?dates=${periodo}&limit=300`;
     return this._jsonOpcional(url, liga);
   },
 

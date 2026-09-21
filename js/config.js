@@ -11,7 +11,7 @@ const CONFIG = {
   // Cuanto vale una respuesta guardada antes de volver a pedirla
   cacheMinutos: 30,
 
-  // Ventanas de fecha del marcador: 4 meses cada tramo, hasta 3 tramos
+  // Grupos de meses del marcador: 4 meses cada tramo, hasta 3 tramos
   ventana: {
     meses: 4,
     tramosMaximos: 3,

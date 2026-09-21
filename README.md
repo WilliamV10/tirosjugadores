@@ -44,7 +44,7 @@ Endpoints usados:
 | Buscar jugador o equipo | `https://site.web.api.espn.com/apis/search/v2?query=NOMBRE&limit=10` (grupos `player` y `team`) |
 | Partidos + estadísticas de un jugador | `https://site.web.api.espn.com/apis/common/v3/sports/soccer/athletes/ID/gamelog` |
 | **Agenda diaria agrupada** | `https://site.api.espn.com/apis/v2/scoreboard/header?sport=soccer&dates=YYYYMMDD` |
-| **Partidos de equipo con estadísticas** | `https://site.api.espn.com/apis/site/v2/sports/soccer/LIGA/scoreboard?dates=YYYYMMDD-YYYYMMDD&limit=300` |
+| **Partidos de equipo con estadísticas** | `https://site.api.espn.com/apis/site/v2/sports/soccer/LIGA/scoreboard?dates=YYYYMM&limit=300` |
 | **Historial anual de un equipo** | `https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/ID/schedule?season=YYYY` |
 
 ### El truco para no hacer tantas peticiones
@@ -56,10 +56,11 @@ córners se pedían con un `summary` por partido; ahora salen gratis con los gol
 
 Detalles medidos:
 
-- El parámetro `limit` es obligatorio para pasar de 100 partidos, y el tope real es 300;
-  si el rango de fechas es muy ancho, ESPN **corta por el principio y se pierden los
-  partidos recientes**. Por eso se pide en **ventanas de 4 meses**, avanzando sólo hasta
-  reunir la cantidad solicitada, y luego se fusionan los resultados sin duplicados.
+- El parámetro `limit` es obligatorio para pasar de 100 partidos, y el tope real es 300.
+  En septiembre de 2026 ESPN dejó de aceptar `AAAAMMDD-AAAAMMDD` y empezó a responder
+  HTTP 400. El ETL pide ahora un **mes `AAAAMM` por llamada**, filtra localmente los días
+  extremos y fusiona sin duplicados. Si un mes alcanza 300, lo repite por día para no
+  aceptar silenciosamente una respuesta truncada.
 - Un marcador vale para **todos los equipos de esa liga a la vez**: comparar dos rivales
   de la misma liga cuesta lo mismo que consultar uno solo para goles, córners, tiros y
   posesión. El historial H2H se obtiene aparte con seis calendarios anuales.
@@ -76,9 +77,9 @@ todo el calendario del equipo para una temporada: liga, copas, torneos continent
 amistosos. La app pide seis temporadas y filtra localmente los eventos cuyo rival tenga
 el segundo id seleccionado.
 
-Esto reemplaza una solución mucho más cara: seis años con `scoreboard` habrían sido 18
-ventanas de cuatro meses multiplicadas por cada liga y copa, fácilmente más de 100
-peticiones. Con `schedule` el coste es fijo: **6 peticiones**. En la prueba
+Esto reemplaza una solución mucho más cara: seis años con `scoreboard` implicarían hasta
+72 consultas mensuales por cada liga y copa. Con `schedule` el coste es fijo:
+**6 peticiones**. En la prueba
 América–Tigres se encontraron **15 cruces en seis temporadas**.
 
 El calendario trae resultados, sede y competición, pero no córners ni tiros. Por eso
@@ -409,14 +410,21 @@ página opera únicamente sobre los datos en memoria.
 `bd/` construye la base SQLite privada que alimenta los JSON publicados:
 
 ```powershell
-py bd\carga_inicial.py       # 52 competiciones, histórico reanudable
+py bd\carga_inicial.py       # catálogo completo, histórico reanudable
 py bd\carga_incremental.py   # refresca sólo la ventana reciente de cada competición
 py bd\exportar.py --limpiar  # genera datos/ por competición y temporada
 py bd\pruebas_etl.py         # validación local, sin red
+py bd\auditar_datos.py       # frescura y cobertura por mercado
 ```
 
 La incremental comienza en el último partido guardado menos siete días para recoger
-correcciones y aplazados. Cada ventana y cada petición quedan auditadas en SQLite.
+correcciones y aplazados. Cada intervalo queda auditado en SQLite y el contador de la
+ejecución conserva el número real de peticiones mensuales.
+
+El catálogo incluye también `esp.2`, `eng.2` a `eng.5`, `ita.2`, `ger.2`, `fra.2`,
+`ned.2`, `sco.2`, `mex.2`, `bra.2`, `usa.usl.1` y `usa.usl.l1`. La cobertura se mide
+por mercado: que una liga tenga marcadores no implica que todos sus partidos publiquen
+córners o tiros.
 
 La base `apuestas.db` se queda fuera de Git. Lo que se publica es `datos/`: un índice
 y un JSON por competición/temporada. La aplicación los usa primero para búsquedas,
@@ -494,7 +502,7 @@ Seis mecanismos, medidos con datos reales:
    antiguos no cambian.
 2. **Un marcador sirve para toda la liga.** Comparar dos rivales de la misma liga cuesta
    lo mismo que consultar uno solo.
-3. **Precarga por ventanas.** Se piden tramos de 4 meses hasta reunir una reserva de
+3. **Precarga por meses.** Se piden grupos de 4 meses hasta reunir una reserva de
    hasta 60 partidos por equipo o alcanzar 12 meses. Esa carga ocurre una sola vez;
    cambiar entre 5/10/15/20 o todos/local/visita no vuelve a consultar ESPN.
 4. **Caché de sesión.** Respuestas en memoria y búsquedas en `sessionStorage`.

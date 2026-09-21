@@ -92,21 +92,15 @@ const Logica = {
     };
   },
 
-  /** Rango "YYYYMMDD-YYYYMMDD" del tramo numero `indice` hacia atras.
-      Se piden por tramos porque el marcador devuelve 300 partidos como mucho. */
-  ventana(indice, hoy = new Date()) {
-    const ymd = (fecha) => [
-      fecha.getFullYear(),
-      String(fecha.getMonth() + 1).padStart(2, "0"),
-      String(fecha.getDate()).padStart(2, "0"),
-    ].join("");
-
+  /** Meses "YYYYMM" del tramo número `indice` hacia atrás. */
+  mesesVentana(indice, hoy = new Date()) {
+    const ym = (fecha) => `${fecha.getFullYear()}${String(fecha.getMonth() + 1).padStart(2, "0")}`;
     const { meses } = CONFIG.ventana;
-    const fin = new Date(hoy);
-    fin.setMonth(fin.getMonth() - indice * meses);
-    const inicio = new Date(fin);
-    inicio.setMonth(inicio.getMonth() - meses);
-    return `${ymd(inicio)}-${ymd(fin)}`;
+    const fin = new Date(hoy.getFullYear(), hoy.getMonth() - indice * meses, 1);
+    return Array.from({ length: meses }, (_, desplazamiento) => {
+      const fecha = new Date(fin.getFullYear(), fin.getMonth() - desplazamiento, 1);
+      return ym(fecha);
+    });
   },
 
   /* ---------- Parseo ---------- */

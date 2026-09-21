@@ -36,9 +36,10 @@ const Datos = {
     let tramosUsados = 0;
 
     for (let tramo = 0; tramo < CONFIG.ventana.tramosMaximos; tramo++) {
-      const rango = Logica.ventana(tramo);
+      const periodos = Logica.mesesVentana(tramo);
       if (alAvanzar) alAvanzar(tramo + 1);
-      const respuestas = await Promise.all(ligas.map((liga) => Api.marcador(liga, rango)));
+      const respuestas = await Promise.all(ligas.flatMap((liga) =>
+        periodos.map((periodo) => Api.marcador(liga, periodo))));
       const marcadores = respuestas.filter(Boolean);
 
       equipos.forEach((equipo, indice) => {
