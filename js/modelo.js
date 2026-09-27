@@ -49,6 +49,12 @@ const Modelo = {
     // equipo) y misma necesidad de aprender despacio.
     kTiros: 0.006,
     encogimientoTotalTiros: 0.30,
+    // Tarjetas (amarillas + rojas de cada equipo). Llegan de las incidencias
+    // del marcador desde septiembre de 2026. Nivel parecido a los goles (2,3
+    // por equipo) pero mucho mas ruido de arbitro, que el modelo no ve: se
+    // aprende despacio y se encoge mas el total.
+    kTarjetas: 0.010,
+    encogimientoTotalTarjetas: 0.85, // medido con bd/barrer-tarjetas.js
   },
 
   /* ---------- Estado ---------- */
@@ -63,6 +69,12 @@ const Modelo = {
         sedeLocal: 0, sedeVisitante: 0, sedeN: 0, sedeCornersLocal: 0, sedeCornersVisitante: 0, sedeCornersN: 0, sedeTirosLocal: 0, sedeTirosVisitante: 0, sedeTirosN: 0,
         partidos: 0, over25: 0, ambos: 0, partidosCorners: 0, over95: 0,
         partidosTiros: 0,
+        tarjetasSuma: 0, tarjetasN: 0, sedeTarjetasLocal: 0, sedeTarjetasVisitante: 0, sedeTarjetasN: 0,
+        partidosTarjetas: 0, over45Tarjetas: 0,
+        golesPrimeraSuma: 0, golesPrimeraTotal: 0,
+        tarjetasSuma: 0, tarjetasN: 0, sedeTarjetasLocal: 0, sedeTarjetasVisitante: 0, sedeTarjetasN: 0,
+        partidosTarjetas: 0, over45Tarjetas: 0,
+        golesPrimeraSuma: 0, golesPrimeraTotal: 0,
       },
     };
   },
@@ -72,7 +84,8 @@ const Modelo = {
     if (!estado.equipos.has(clave)) {
       estado.equipos.set(clave, {
         atk: 0, def: 0, corAtk: 0, corDef: 0, tpAtk: 0, tpDef: 0,
-        pj: 0, pjCorners: 0, pjTiros: 0,
+        tarAtk: 0, tarDef: 0,
+        pj: 0, pjCorners: 0, pjTiros: 0, pjTarjetas: 0,
       });
     }
     return estado.equipos.get(clave);
@@ -123,6 +136,29 @@ const Modelo = {
     return (liga.tirosPuertaSuma + global * prior) / (liga.tirosPuertaN + prior);
   },
 
+  /** Tarjetas por equipo y partido. Mismo prior que los corners: una liga con
+      pocas incidencias descargadas no fija su propia escala. */
+  baseTarjetas(estado, slug) {
+    const g = estado.global;
+    const global = g.tarjetasN ? g.tarjetasSuma / g.tarjetasN : 2.3;
+    const liga = estado.ligas.get(String(slug || ""));
+    if (!liga || !(liga.tarjetasN >= this.PARAMETROS.minimoCorners)) return global;
+    const prior = this.PARAMETROS.priorLiga;
+    return (liga.tarjetasSuma + global * prior) / (liga.tarjetasN + prior);
+  },
+
+  /** Fraccion de los goles que caen en la primera parte (0,43 en datos/).
+      Con prior hacia la global: el reparto por mitad varia poco entre ligas y
+      una copa con 30 partidos no deberia moverlo. */
+  fraccionPrimeraParte(estado, slug) {
+    const g = estado.global;
+    const global = g.golesPrimeraTotal ? g.golesPrimeraSuma / g.golesPrimeraTotal : 0.44;
+    const liga = estado.ligas.get(String(slug || ""));
+    if (!liga || !liga.golesPrimeraTotal) return global;
+    const prior = this.PARAMETROS.priorLiga * 2;
+    return (liga.golesPrimeraSuma + global * prior) / (liga.golesPrimeraTotal + prior);
+  },
+
   /** Ventaja de campo en escala logaritmica. Se estima sobre todo el historico
       y se ajusta por competicion, porque en las copas nacionales el local suele
       ser el equipo pequeño: en esp.copa_del_rey solo el 27 % de los partidos los
@@ -131,7 +167,8 @@ const Modelo = {
     const local = `sede${metrica}Local`;
     const visita = `sede${metrica}Visitante`;
     const cuenta = `sede${metrica}N`;
-    const defecto = { "": 0.126, Corners: 0.112, Tiros: 0.112 }[metrica] ?? 0.126;
+    // En tarjetas la "ventaja" es negativa: el local ve menos que el visitante.
+    const defecto = { "": 0.126, Corners: 0.112, Tiros: 0.112, Tarjetas: -0.06 }[metrica] ?? 0.126;
     // Cociente de las SUMAS, no media de los cocientes: promediar logaritmos
     // partido a partido subestima la ventaja real (desigualdad de Jensen), y
     // el escenario neutral se quedaba corto en el reparto local/visitante.
@@ -162,6 +199,9 @@ const Modelo = {
     if (mercado === "corners") {
       return mezclar(liga?.over95 ?? 0, liga?.partidosCorners ?? 0, g.over95, g.partidosCorners, 0.475);
     }
+    if (mercado === "tarjetas") {
+      return mezclar(liga?.over45Tarjetas ?? 0, liga?.partidosTarjetas ?? 0, g.over45Tarjetas, g.partidosTarjetas, 0.48);
+    }
     if (mercado === "ambos") {
       return mezclar(liga?.ambos ?? 0, liga?.partidos ?? 0, g.ambos, g.partidos, 0.516);
     }
@@ -175,6 +215,22 @@ const Modelo = {
     const equipo = estado.equipos.get(String(id));
     const n = equipo ? equipo[clave] : 0;
     return n / (n + this.PARAMETROS.credibilidad);
+  },
+
+  /** Goles que un equipo marcaria y encajaria contra un rival medio de la
+      competicion, en campo neutral. Es la lectura directa de sus ratings, ya
+      encogidos por credibilidad, en la escala que entiende cualquiera. */
+  fuerzaEquipo(estado, id, slug) {
+    const equipo = estado?.equipos.get(String(id));
+    if (!equipo) return null;
+    const base = this.baseGoles(estado, slug);
+    const cred = this.credibilidad(estado, id);
+    return {
+      ataque: base * Math.exp(equipo.atk * cred),
+      defensa: base * Math.exp(equipo.def * cred),
+      partidos: equipo.pj,
+      mediaLiga: base,
+    };
   },
 
   /* ---------- Prediccion ---------- */
@@ -242,8 +298,26 @@ const Modelo = {
       this.PARAMETROS.encogimientoTotalTiros,
     ) : null;
 
+    const baseTarjetas = this.baseTarjetas(estado, ligaSlug);
+    const credTaL = this.credibilidad(estado, idLocal, "pjTarjetas");
+    const credTaV = this.credibilidad(estado, idVisitante, "pjTarjetas");
+    const hayTarjetas = (local.pjTarjetas || 0) >= 3 && (visitante.pjTarjetas || 0) >= 3;
+    const campoTarjetas = this.ventajaCampo(estado, ligaSlug, "Tarjetas");
+    // tarAtk = tarjetas que ve el propio equipo; tarDef = las que provoca en el
+    // rival (un equipo que regatea mucho saca amarillas al contrario).
+    const tarjetas = hayTarjetas ? ajustar(
+      baseTarjetas * Math.exp((local.tarAtk || 0) * credTaL + (visitante.tarDef || 0) * credTaV + campoTarjetas),
+      baseTarjetas * Math.exp((visitante.tarAtk || 0) * credTaV + (local.tarDef || 0) * credTaL - campoTarjetas),
+      baseTarjetas * 2,
+      this.PARAMETROS.encogimientoTotalTarjetas,
+    ) : null;
+
     return {
       golesLocal: goles.a, golesVisitante: goles.b,
+      tarjetasLocal: tarjetas ? tarjetas.a : null,
+      tarjetasVisitante: tarjetas ? tarjetas.b : null,
+      baseTarjetas: baseTarjetas * 2,
+      fraccionPrimeraParte: this.fraccionPrimeraParte(estado, ligaSlug),
       cornersLocal: corners ? corners.a : null,
       cornersVisitante: corners ? corners.b : null,
       tirosPuertaLocal: tiros ? tiros.a : null,
@@ -271,8 +345,12 @@ const Modelo = {
     const campo = this.ventajaCampo(estado, ligaSlug);
     const campoCorners = this.ventajaCampo(estado, ligaSlug, "Corners");
     const campoTiros = this.ventajaCampo(estado, ligaSlug, "Tiros");
+    const tarjetas = this.baseTarjetas(estado, ligaSlug);
+    const campoTarjetas = this.ventajaCampo(estado, ligaSlug, "Tarjetas");
     return {
       golesLocal: goles * Math.exp(campo), golesVisitante: goles * Math.exp(-campo),
+      tarjetasLocal: tarjetas * Math.exp(campoTarjetas), tarjetasVisitante: tarjetas * Math.exp(-campoTarjetas),
+      fraccionPrimeraParte: this.fraccionPrimeraParte(estado, ligaSlug),
       cornersLocal: corners * Math.exp(campoCorners), cornersVisitante: corners * Math.exp(-campoCorners),
       tirosPuertaLocal: tiros * Math.exp(campoTiros), tirosPuertaVisitante: tiros * Math.exp(-campoTiros),
     };
@@ -366,6 +444,44 @@ const Modelo = {
       global.sedeTirosLocal += tpLocal; global.sedeTirosVisitante += tpVisitante; global.sedeTirosN++;
     }
 
+    /* --- tarjetas --- */
+    const taLocal = partido.tarjetasLocal;
+    const taVisitante = partido.tarjetasVisitante;
+    if (Number.isFinite(taLocal) && Number.isFinite(taVisitante)) {
+      const { kTarjetas } = this.PARAMETROS;
+      const baseTarjetas = this.baseTarjetas(estado, ligaSlug);
+      const esperadoL = proyeccion?.tarjetasLocal ?? baseTarjetas;
+      const esperadoV = proyeccion?.tarjetasVisitante ?? baseTarjetas;
+      const errorL = Math.max(-tope, Math.min(tope, kTarjetas * (taLocal - esperadoL)));
+      const errorV = Math.max(-tope, Math.min(tope, kTarjetas * (taVisitante - esperadoV)));
+      local.tarAtk = (local.tarAtk || 0) * (1 - regresion) + errorL;
+      visitante.tarDef = (visitante.tarDef || 0) * (1 - regresion) + errorL;
+      visitante.tarAtk = (visitante.tarAtk || 0) * (1 - regresion) + errorV;
+      local.tarDef = (local.tarDef || 0) * (1 - regresion) + errorV;
+      local.pjTarjetas = (local.pjTarjetas || 0) + 1;
+      visitante.pjTarjetas = (visitante.pjTarjetas || 0) + 1;
+
+      const total = taLocal + taVisitante;
+      for (const destino of [liga, global]) {
+        destino.tarjetasSuma = (destino.tarjetasSuma || 0) + total;
+        destino.tarjetasN = (destino.tarjetasN || 0) + 2;
+        destino.sedeTarjetasLocal = (destino.sedeTarjetasLocal || 0) + taLocal;
+        destino.sedeTarjetasVisitante = (destino.sedeTarjetasVisitante || 0) + taVisitante;
+        destino.sedeTarjetasN = (destino.sedeTarjetasN || 0) + 1;
+        destino.partidosTarjetas = (destino.partidosTarjetas || 0) + 1;
+        if (total > 4.5) destino.over45Tarjetas = (destino.over45Tarjetas || 0) + 1;
+      }
+    }
+
+    /* --- goles por mitad --- */
+    if (Number.isFinite(partido.golesPrimeraLocal) && Number.isFinite(partido.golesPrimeraVisitante)) {
+      for (const destino of [liga, global]) {
+        destino.golesPrimeraSuma = (destino.golesPrimeraSuma || 0)
+          + partido.golesPrimeraLocal + partido.golesPrimeraVisitante;
+        destino.golesPrimeraTotal = (destino.golesPrimeraTotal || 0) + golesLocal + golesVisitante;
+      }
+    }
+
     /* --- acumuladores de liga y globales --- */
     const totalGoles = golesLocal + golesVisitante;
     liga.golesSuma += totalGoles; liga.golesN += 2;
@@ -388,7 +504,7 @@ const Modelo = {
   serializar(estado, extra = {}) {
     const redondear = (valor) => Number(valor.toFixed(5));
     return {
-      version: 3,
+      version: 4,
       ...extra,
       parametros: this.PARAMETROS,
       global: estado.global,
@@ -396,6 +512,7 @@ const Modelo = {
       equipos: Object.fromEntries([...estado.equipos].map(([id, e]) => [id, [
         redondear(e.atk), redondear(e.def), redondear(e.corAtk), redondear(e.corDef),
         redondear(e.tpAtk), redondear(e.tpDef), e.pj, e.pjCorners, e.pjTiros,
+        redondear(e.tarAtk || 0), redondear(e.tarDef || 0), e.pjTarjetas || 0,
       ]])),
     };
   },
@@ -409,6 +526,7 @@ const Modelo = {
       estado.equipos.set(id, {
         atk: v[0], def: v[1], corAtk: v[2], corDef: v[3], tpAtk: v[4], tpDef: v[5],
         pj: v[6], pjCorners: v[7], pjTiros: v[8],
+        tarAtk: v[9] ?? 0, tarDef: v[10] ?? 0, pjTarjetas: v[11] ?? 0,
       });
     }
     estado.calibracion = json.calibracion || null;

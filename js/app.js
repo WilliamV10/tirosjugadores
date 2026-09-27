@@ -20,6 +20,8 @@ const App = {
     radarSolo50: true,      // enseñar solo lo que tiene más del 50 % de pasar
     rankings: null,
     vistaProyeccion: "resultado",
+    mercadoLineas: "goles",   // mercado abierto en el explorador de líneas
+    calibracionFamilia: null, // mercado abierto en el gráfico de calibración
   },
 
   init() {
@@ -97,10 +99,31 @@ const App = {
     const categoriaElegida = categoria || this.estado.rankings?.categoria || "forma";
     this.estado.rankings = { competiciones, slug: elegido, limite, categoria: categoriaElegida, filas: [], cargando: true };
     this.render();
-    const datos = await FuenteLocal.datosCompeticion(elegido);
+    const [datos, modelo] = await Promise.all([
+      FuenteLocal.datosCompeticion(elegido),
+      this.estado.modelo ? Promise.resolve(this.estado.modelo) : FuenteLocal.modelo(),
+    ]);
+    this.estado.modelo = modelo;
+    // «Lo normal» de la liga se mide sobre los últimos doce meses: tres años
+    // mezclarían ascensos, descensos y cambios de reglamento.
+    const haceUnAnio = new Date(Date.now() - 365 * 864e5);
+    const recientes = new Set((datos?.partidos || [])
+      .filter((p) => p.estado === "jugado" && new Date(p.fecha) >= haceUnAnio)
+      .flatMap((p) => [String(p.local.id), String(p.visitante.id)]));
+    const filas = Logica.rankingCompeticion(datos, limite, categoriaElegida);
+    const fuerza = modelo && typeof Modelo !== "undefined"
+      ? filas.filter((r) => recientes.has(r.id)).map((r) => {
+        const f = Modelo.fuerzaEquipo(modelo, r.id, elegido);
+        return f ? { id: r.id, nombre: r.nombre, ...f } : null;
+      }).filter(Boolean)
+      : [];
     this.estado.rankings = {
       competiciones, slug: elegido, limite, categoria: categoriaElegida,
-      filas: Logica.rankingCompeticion(datos, limite, categoriaElegida), cargando: false,
+      filas, cargando: false,
+      perfil: Logica.perfilCompeticion(datos, { desde: haceUnAnio }),
+      fuerza,
+      mediaGoles: modelo && typeof Modelo !== "undefined" ? Modelo.baseGoles(modelo, elegido) : null,
+      calibracion: modelo?.calibracion || null,
     };
     this.render();
   },
@@ -557,6 +580,8 @@ const App = {
       cruces: crucesMismaSede.length >= 2 ? crucesMismaSede : cruces,
       ...contexto,
       calibracion: this.estado.modelo?.calibracion || null,
+      mercadoLineas: this.estado.mercadoLineas,
+      alCambiarMercadoLineas: (clave) => { this.estado.mercadoLineas = clave; this.renderProyeccion(); },
     });
     UI.refs.contenidoProyeccion().replaceChildren(panel);
   },

@@ -43,7 +43,7 @@ Endpoints usados:
 |---|---|
 | Buscar jugador o equipo | `https://site.web.api.espn.com/apis/search/v2?query=NOMBRE&limit=10` (grupos `player` y `team`) |
 | Partidos + estadísticas de un jugador | `https://site.web.api.espn.com/apis/common/v3/sports/soccer/athletes/ID/gamelog` |
-| **Agenda diaria agrupada** | `https://site.api.espn.com/apis/v2/scoreboard/header?sport=soccer&dates=YYYYMMDD` |
+| **Agenda diaria agrupada** | `https://site.web.api.espn.com/apis/v2/scoreboard/header?sport=soccer&dates=YYYYMMDD` |
 | **Partidos de equipo con estadísticas** | `https://site.api.espn.com/apis/site/v2/sports/soccer/LIGA/scoreboard?dates=YYYYMM&limit=300` |
 | **Historial anual de un equipo** | `https://site.api.espn.com/apis/site/v2/sports/soccer/all/teams/ID/schedule?season=YYYY` |
 
@@ -249,8 +249,8 @@ que ocurren de verdad.
 
 ### El catálogo de mercados
 
-Una ficha del radar no enseña un solo pronóstico: enseña **siete familias**, cada una
-con sus líneas, y todas salen de las mismas cuatro tasas del modelo.
+Una ficha del radar no enseña un solo pronóstico: enseña **once familias**, cada una
+con sus líneas, y todas salen de las mismas tasas del modelo.
 
 | Familia | Líneas |
 |---|---|
@@ -261,6 +261,10 @@ con sus líneas, y todas salen de las mismas cuatro tasas del modelo.
 | Córners por equipo | más de 3,5 / 4,5 / 5,5 de cada lado |
 | Tiros a puerta | más de 6,5 / 7,5 / 8,5 en total |
 | Tiros a puerta por equipo | más de 2,5 / 3,5 / 4,5 de cada lado |
+| Tarjetas | más / menos de 3,5 / 4,5 / 5,5 (amarillas + rojas) |
+| Tarjetas por equipo | más / menos de 1,5 / 2,5 de cada lado |
+| 1ª parte | más / menos de 0,5 / 1,5 goles antes del descanso |
+| Descanso | gana local · empate · gana visitante al medio tiempo |
 
 Cada línea muestra tres cosas: su probabilidad, la del **escenario neutral** de esa
 competición —dos equipos medios— y la diferencia. Medir la ventaja contra ese escenario,
@@ -378,11 +382,74 @@ Ya ha servido para descartar dos ideas que parecían buenas: el ajuste por
 enfrentamientos directos (no mejora el log-loss, así que su peso está a 0) y los días de
 descanso entre partidos (residuos de +0,02 a −0,04 goles, sin patrón).
 
+### Septiembre de 2026: lo que se trajo de la app Android
+
+La app Android (`AnalisisDP`) auditó los mismos datos de ESPN y encontró tres cosas que
+también afectaban a esta web:
+
+- **Ceros de relleno.** Cuando ESPN no tiene las estadísticas de un partido no las omite:
+  las manda a 0 en los dos equipos. Había 2.827 partidos con córners 0-0, 2.034 con
+  tiros y 2.134 con posesión, contados como «no pasó la línea». El ETL ahora los pasa a
+  `null` al guardar (misma regla que `LimpiadorDeEstadisticas`: cero en **los dos**
+  equipos; un equipo solo con cero córners se respeta). Efecto medido: el tramo peor
+  calibrado de «córners del partido» pasó de ±14,5 a ±2,4 puntos.
+- **Tarjetas y goles por mitad sí existen.** No vienen entre las estadísticas del equipo
+  pero sí en `details[]` del marcador, con minuto. El ETL las cuenta y guarda cada
+  incidencia (gol, penalti, autogol, amarilla, roja) en `eventos`. Sólo se aceptan si
+  están completas —los goles contados coinciden con el marcador—; si no, quedan a
+  `null`. El 92 % de los partidos las trae. ESPN tapa el descuento de la primera parte
+  en 2.700 s, así que `clock ≤ 2700` es primera parte sin ambigüedad.
+- **`site.api.espn.com` devuelve 403 a los navegadores.** La agenda estaba rota; ahora
+  todas las llamadas vivas van a `site.web.api.espn.com`, que sirve las mismas rutas.
+
+Con eso el modelo gana **ratings de tarjetas** (las que ve cada equipo y las que provoca
+al rival, casi Poisson: varianza 1,03 veces la media) y la **fracción de goles antes del
+descanso** de cada liga (0,43 de media), y el catálogo cuatro familias. Los parámetros de
+tarjetas salen de `node bd/barrer-tarjetas.js`.
+
+`generar-modelo.js` publica ahora la calibración de **cada familia**, con su Brier frente
+al de predecir el escenario neutral de la liga. Sobre 24.525 partidos desde 2025:
+
+| Familia | Brier modelo | Brier liga | Mejora | Peor tramo |
+|---|---|---|---|---|
+| Resultado | 0,2390 | 0,2597 | +8,0 % | ±4,0 |
+| Goles | 0,2091 | 0,2113 | +1,0 % | ±3,1 |
+| Ambos marcan | 0,2468 | 0,2481 | +0,5 % | ±2,0 |
+| Tarjetas | 0,2134 | 0,2178 | +2,0 % | ±0,5 |
+| Tarjetas por equipo | 0,2060 | 0,2112 | +2,5 % | ±2,1 |
+| 1ª parte | 0,2139 | 0,2150 | +0,5 % | ±4,2 |
+| Descanso | 0,2454 | 0,2517 | +2,5 % | ±3,4 |
+| Córners | 0,2274 | 0,2292 | +0,8 % | ±2,4 |
+| Córners por equipo | 0,2022 | 0,2105 | +3,9 % | ±0,9 |
+| Tiros a puerta | 0,2173 | 0,2202 | +1,3 % | ±5,1 |
+| Tiros por equipo | 0,1771 | 0,1873 | +5,4 % | ±2,7 |
+
+Todas baten a la liga, pero goles, ambos marcan, 1ª parte y córners del partido por
+poco: ahí casi todo lo explica la competición. Donde los equipos concretos más pesan es
+en el 1X2 y en los mercados de un solo equipo — lo mismo que midió el backtest de la app
+Android. El mismo cuadro está en la web (radar y rankings → «Fiabilidad del modelo»).
+
+### Gráficos
+
+`js/graficos.js` reúne las piezas nuevas; todas con tooltip, leyenda y versión en tabla
+o texto, y colores de la paleta ya validada (azul de un tono para magnitud, azul/ámbar
+para los dos equipos, gris para la referencia):
+
+- **Explorador de líneas** (pestaña «Líneas» de la proyección): para cada mercado, el %
+  de «más de» en todo su rango frente al escenario neutral, con el filo marcado. Es la
+  «curva % por línea» de la app Android.
+- **Mapa de calor de marcadores** exactos 0-5 × 0-5 en la pestaña Resultado.
+- **Reparto del total** de goles, córners y tarjetas en la proyección.
+- **Cuándo marca y cuándo encaja**: goles y tarjetas por tramos de 15' en la vista de
+  equipo y en la comparativa.
+- **Perfil de la competición** (rankings): goles, ambos marcan, 1X2, 1ª parte, córners y
+  tarjetas de los últimos doce meses, con el histograma de goles.
+- **Mapa de fuerza** (rankings): cada equipo según los goles que marcaría y encajaría
+  contra un rival medio de su liga, leído de los ratings.
+- **Diagrama de calibración** por familia, con la tabla de Brier.
+
 ### Lo que sigue faltando
 
-- **Tarjetas**: el marcador de ESPN no publica `yellowCards` ni `redCards` a nivel de
-  equipo, aunque sí `foulsCommitted`. Conseguirlas exigiría una petición al resumen de
-  cada partido. Las faltas están y todavía no se usan.
 - **Cobertura de córners desigual**: 100 % en las grandes ligas europeas, 64 % en
   Ecuador, 53 % en Turquía, 11 % en Paraguay y 2 % en Uruguay. El modelo sólo proyecta
   córners cuando conoce al menos 3 partidos con datos de cada equipo.

@@ -4,20 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Apuestas — análisis de jugadores y equipos</title>
-<link rel="stylesheet" href="styles.css?v=20260822-1">
+<link rel="stylesheet" href="styles.css?v=20260926-1">
 <!-- Scripts clásicos en orden de dependencia: así la página funciona también
      abriéndola con doble clic (los módulos ES los bloquea el navegador en file://) -->
-<script src="js/config.js?v=20260920-1" defer></script>
-<script src="js/formato.js?v=20260920-1" defer></script>
-<script src="js/logica.js?v=20260920-1" defer></script>
-<script src="js/modelo.js?v=20260920-1" defer></script>
-<script src="js/api.js?v=20260920-1" defer></script>
-<script src="js/fuente-local.js?v=20260920-1" defer></script>
-<script src="js/datos.js?v=20260920-1" defer></script>
-<script src="js/datos-jugadores.js?v=20260920-1" defer></script>
-<script src="js/ui.js?v=20260920-1" defer></script>
-<script src="js/vistas.js?v=20260920-1" defer></script>
-<script src="js/app.js?v=20260920-1" defer></script>
+<script src="js/config.js?v=20260926-1" defer></script>
+<script src="js/formato.js?v=20260926-1" defer></script>
+<script src="js/logica.js?v=20260926-1" defer></script>
+<script src="js/modelo.js?v=20260926-1" defer></script>
+<script src="js/api.js?v=20260926-1" defer></script>
+<script src="js/fuente-local.js?v=20260926-1" defer></script>
+<script src="js/datos.js?v=20260926-1" defer></script>
+<script src="js/datos-jugadores.js?v=20260926-1" defer></script>
+<script src="js/ui.js?v=20260926-1" defer></script>
+<script src="js/graficos.js?v=20260926-1" defer></script>
+<script src="js/vistas.js?v=20260926-1" defer></script>
+<script src="js/app.js?v=20260926-1" defer></script>
 </head>
 <body>
 <main>
@@ -129,7 +130,7 @@
           <path d="M5 20V10h4v10M10 20V4h4v16M15 20v-7h4v7M3 20h18"></path>
         </svg>
       </span>
-      <span class="modo-texto"><span class="modo-titulo">Rankings</span><span class="modo-desc">Forma y mercados por competición.</span></span>
+      <span class="modo-texto"><span class="modo-titulo">Rankings</span><span class="modo-desc">Forma, perfil de la liga y mapa de fuerza.</span></span>
     </button>
   </nav>
 
@@ -181,8 +182,11 @@
     <div class="modal-tabs" role="tablist" aria-label="Apartado de proyección">
       <button type="button" role="tab" class="modal-tab activo" data-vista="resultado" aria-selected="true">Resultado</button>
       <button type="button" role="tab" class="modal-tab" data-vista="goles" aria-selected="false">Goles</button>
+      <button type="button" role="tab" class="modal-tab" data-vista="primera" aria-selected="false">1ª parte</button>
       <button type="button" role="tab" class="modal-tab" data-vista="corners" aria-selected="false">Córners</button>
+      <button type="button" role="tab" class="modal-tab" data-vista="tarjetas" aria-selected="false">Tarjetas</button>
       <button type="button" role="tab" class="modal-tab" data-vista="tiros" aria-selected="false">Tiros</button>
+      <button type="button" role="tab" class="modal-tab" data-vista="lineas" aria-selected="false">Líneas</button>
     </div>
     <div class="modal-controles">
       <label id="control-linea-goles" hidden>Línea de goles
@@ -205,8 +209,8 @@
   </dialog>
 
   <footer class="pie">
-    Fuente: API pública de ESPN · los amistosos y rondas menores pueden no incluir córners ·
-    ESPN no publica goles esperados (xG).
+    Fuente: API pública de ESPN · tarjetas y goles por mitad salen de las incidencias con minuto ·
+    los amistosos y rondas menores pueden no incluir córners · ESPN no publica goles esperados (xG).
   </footer>
 </main>
 </body>

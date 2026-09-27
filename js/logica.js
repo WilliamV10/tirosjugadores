@@ -517,7 +517,7 @@ const Logica = {
       tiros a puerta 1,60 (los goles solo 1,12, y ahi Poisson basta). Parte de
       ese exceso lo explican ya los ratings, asi que el valor util es mayor que
       el bruto; estos estan ajustados con bd/backtest.js. */
-  DISPERSION: { corners: 14, tiros: 24 },
+  DISPERSION: { corners: 14, tiros: 24, tarjetas: 40 },
 
   /** Distribucion de un conteo. Sin `dispersion` es Poisson; con ella, una
       binomial negativa de la misma media y mas cola. Ignorar la sobredispersion
@@ -571,6 +571,8 @@ const Logica = {
     let mejor = { a: 0, b: 0, probabilidad: 0 };
     const totales = new Array(maximo * 2 + 1).fill(0);
     const marcadores = [];
+    // Rejilla de marcadores exactos hasta 6-6, para el mapa de calor
+    const matriz = Array.from({ length: Math.min(7, a.length) }, () => new Array(Math.min(7, b.length)).fill(0));
     for (let golesA = 0; golesA < a.length; golesA++) {
       for (let golesB = 0; golesB < b.length; golesB++) {
         const probabilidad = a[golesA] * b[golesB]
@@ -582,7 +584,10 @@ const Logica = {
         else victoriaB += probabilidad;
         if (golesA > 0 && golesB > 0) ambos += probabilidad;
         if (probabilidad > mejor.probabilidad) mejor = { a: golesA, b: golesB, probabilidad };
-        if (golesA <= 6 && golesB <= 6) marcadores.push({ marcador: `${golesA}-${golesB}`, probabilidad });
+        if (golesA <= 6 && golesB <= 6) {
+          marcadores.push({ marcador: `${golesA}-${golesB}`, probabilidad });
+          matriz[golesA][golesB] = probabilidad;
+        }
       }
     }
     const pct = (valor) => masa ? (valor / masa) * 100 : 0;
@@ -593,6 +598,7 @@ const Logica = {
       marcadores: marcadores.sort((x, y) => y.probabilidad - x.probabilidad).slice(0, 5)
         .map((m) => ({ ...m, probabilidad: pct(m.probabilidad) })),
       totales: totales.map((p) => pct(p)),
+      matriz: matriz.map((fila) => fila.map((p) => pct(p))),
       lambdaA, lambdaB,
     };
   },
@@ -734,6 +740,7 @@ const Logica = {
 
     // --- las dos tasas que gobiernan todos los mercados ---
     let golesA, golesB, cornersA, cornersB, tirosPuertaA, tirosPuertaB, origen;
+    let tarjetasA, tarjetasB, fraccionPrimera;
     let comparabilidad = null;
     if (ratings) {
       golesA = ratings.golesLocal;
@@ -742,6 +749,9 @@ const Logica = {
       cornersB = ratings.cornersVisitante;
       tirosPuertaA = ratings.tirosPuertaLocal;
       tirosPuertaB = ratings.tirosPuertaVisitante;
+      tarjetasA = ratings.tarjetasLocal;
+      tarjetasB = ratings.tarjetasVisitante;
+      fraccionPrimera = ratings.fraccionPrimeraParte;
       origen = "ratings";
     } else {
       const mediaGolesA = combinar(ponderada(contextoA, (p) => p.golesFavor), ponderada(contextoB, (p) => p.golesContra));
@@ -755,9 +765,16 @@ const Logica = {
       cornersB = this.encoger(mediaCornersB, base?.cornersVisitante ?? 4.47, encogimiento);
       tirosPuertaA = this.encoger(ponderada(filasA, (p) => p.tirosPuerta), base?.tirosPuertaLocal ?? 4.3, encogimiento);
       tirosPuertaB = this.encoger(ponderada(filasB, (p) => p.tirosPuerta), base?.tirosPuertaVisitante ?? 4.0, encogimiento);
+      // Tarjetas: las que ve cada uno cruzadas con las que provoca el rival.
+      tarjetasA = this.encoger(combinar(ponderada(filasA, (p) => p.tarjetas), ponderada(filasB, (p) => p.tarjetasContra)),
+        base?.tarjetasLocal ?? 2.15, encogimiento);
+      tarjetasB = this.encoger(combinar(ponderada(filasB, (p) => p.tarjetas), ponderada(filasA, (p) => p.tarjetasContra)),
+        base?.tarjetasVisitante ?? 2.40, encogimiento);
       comparabilidad = this.comparabilidadMuestras(contextoA, contextoB, cruces);
       origen = "medias";
     }
+    if (!Number.isFinite(tarjetasA) || !Number.isFinite(tarjetasB)) { tarjetasA = null; tarjetasB = null; }
+    fraccionPrimera = fraccionPrimera ?? base?.fraccionPrimeraParte ?? 0.44;
 
     const confianza = this.confianzaProyeccion(ratings, comparabilidad);
     const resultado = this.probabilidadesResultado(golesA, golesB, { cruces, pesoMaximoH2H, confianza, origen });
@@ -767,6 +784,13 @@ const Logica = {
       { maximo: 24, rho: 0, dispersion: this.DISPERSION.corners });
     const mercadoTiros = this.mercadosPoisson(tirosPuertaA, tirosPuertaB,
       { maximo: 24, rho: 0, dispersion: this.DISPERSION.tiros });
+    const mercadoTarjetas = this.mercadosPoisson(tarjetasA, tarjetasB,
+      { maximo: 20, rho: 0, dispersion: this.DISPERSION.tarjetas });
+    // Primera parte: las mismas dos tasas de gol, recortadas a la fraccion de
+    // goles que la competicion marca antes del descanso (0,43 de media).
+    const golesPrimeraA = Number.isFinite(golesA) ? golesA * fraccionPrimera : null;
+    const golesPrimeraB = Number.isFinite(golesB) ? golesB * fraccionPrimera : null;
+    const primeraParte = this.mercadosPoisson(golesPrimeraA, golesPrimeraB, { maximo: 10, rho: 0 });
 
     return {
       golesA, golesB, totalGoles: golesA == null || golesB == null ? null : golesA + golesB,
@@ -780,6 +804,11 @@ const Logica = {
       resultado,
       distribucionCorners: mercadoCorners,
       distribucionTiros: mercadoTiros,
+      tarjetasA, tarjetasB,
+      totalTarjetas: tarjetasA === null || tarjetasB === null ? null : tarjetasA + tarjetasB,
+      distribucionTarjetas: mercadoTarjetas,
+      golesPrimeraA, golesPrimeraB, fraccionPrimera,
+      primeraParte,
       origen,
       confianza,
       comparabilidad,
@@ -838,6 +867,9 @@ const Logica = {
         cornersContra: rival.estadisticas?.corners ?? null,
         tiros: propio.estadisticas?.tiros ?? null,
         tirosPuerta: propio.estadisticas?.tirosPuerta ?? null,
+        tarjetas: Number.isFinite(propio.estadisticas?.amarillas) && Number.isFinite(propio.estadisticas?.rojas)
+          ? propio.estadisticas.amarillas + propio.estadisticas.rojas : null,
+        goles1t: propio.estadisticas?.goles1t ?? null,
       };
       const clave = String(propio.id);
       if (!porEquipo.has(clave)) porEquipo.set(clave, { equipo: propio, filas: [] });
@@ -867,6 +899,8 @@ const Logica = {
         ppp: muestra.length ? (v * 3 + e) / muestra.length : 0, gf, gc, dg: gf - gc,
         corners: promedio(muestra, (f) => f.cornersFavor), tiros: promedio(muestra, (f) => f.tiros),
         tirosPuerta: promedio(muestra, (f) => f.tirosPuerta),
+        tarjetas: promedio(muestra, (f) => f.tarjetas),
+        goles1t: promedio(muestra, (f) => f.goles1t),
         consistencia: Math.max(0, 100 - desviacionGoles * 30),
         over25: muestra.length ? muestra.filter((f) => f.golesFavor + f.golesContra > 2.5).length * 100 / muestra.length : 0,
         over95Corners: conCorners.length ? conCorners.filter((f) => f.cornersFavor + f.cornersContra > 9.5).length * 100 / conCorners.length : null,
@@ -876,6 +910,7 @@ const Logica = {
         const valor = (fila) => ({
           forma: fila.ppp, ataque: fila.gf / fila.pj, defensa: -fila.gc / fila.pj,
           tiros: fila.tiros ?? -1, corners: fila.corners ?? -1, consistencia: fila.consistencia,
+          tarjetas: fila.tarjetas ?? -1, primeraParte: fila.goles1t ?? -1,
         })[categoria] ?? fila.ppp;
         return valor(b) - valor(a) || b.dg / b.pj - a.dg / a.pj;
       })
@@ -910,6 +945,36 @@ const Logica = {
     cornersEquipo: [3.5, 4.5, 5.5],
     tiros: [6.5, 7.5, 8.5],
     tirosEquipo: [2.5, 3.5, 4.5],
+    tarjetas: [3.5, 4.5, 5.5],
+    tarjetasEquipo: [1.5, 2.5],
+    primeraParte: [0.5, 1.5],
+  },
+
+  /** Escenario de dos equipos medios cuando no hay modelo publicado. */
+  REFERENCIA: {
+    golesLocal: 1.53, golesVisitante: 1.20,
+    cornersLocal: 4.85, cornersVisitante: 4.47,
+    tirosPuertaLocal: 4.30, tirosPuertaVisitante: 4.00,
+    tarjetasLocal: 2.15, tarjetasVisitante: 2.40,
+    fraccionPrimeraParte: 0.44,
+  },
+
+  /** Las distribuciones del escenario neutral, una por metrica. */
+  _basesNeutras(referencia) {
+    const f = referencia.fraccionPrimeraParte ?? this.REFERENCIA.fraccionPrimeraParte;
+    const tarjetasL = referencia.tarjetasLocal ?? this.REFERENCIA.tarjetasLocal;
+    const tarjetasV = referencia.tarjetasVisitante ?? this.REFERENCIA.tarjetasVisitante;
+    return {
+      resultado: this.mercadosPoisson(referencia.golesLocal, referencia.golesVisitante),
+      corners: this.mercadosPoisson(referencia.cornersLocal, referencia.cornersVisitante,
+        { maximo: 24, rho: 0, dispersion: this.DISPERSION.corners }),
+      tiros: this.mercadosPoisson(referencia.tirosPuertaLocal, referencia.tirosPuertaVisitante,
+        { maximo: 24, rho: 0, dispersion: this.DISPERSION.tiros }),
+      tarjetas: this.mercadosPoisson(tarjetasL, tarjetasV,
+        { maximo: 20, rho: 0, dispersion: this.DISPERSION.tarjetas }),
+      primera: this.mercadosPoisson(referencia.golesLocal * f, referencia.golesVisitante * f, { maximo: 10, rho: 0 }),
+      tarjetasLocal: tarjetasL, tarjetasVisitante: tarjetasV,
+    };
   },
 
   /** Construye las familias de mercados de un partido ya proyectado. */
@@ -922,18 +987,8 @@ const Logica = {
     if (!proyeccion?.resultado) return [];
 
     // Escenario de referencia: dos equipos medios de esta competicion.
-    const referencia = neutro || {
-      golesLocal: 1.53, golesVisitante: 1.20,
-      cornersLocal: 4.85, cornersVisitante: 4.47,
-      tirosPuertaLocal: 4.30, tirosPuertaVisitante: 4.00,
-    };
-    const base = {
-      resultado: this.mercadosPoisson(referencia.golesLocal, referencia.golesVisitante),
-      corners: this.mercadosPoisson(referencia.cornersLocal, referencia.cornersVisitante,
-        { maximo: 24, rho: 0, dispersion: this.DISPERSION.corners }),
-      tiros: this.mercadosPoisson(referencia.tirosPuertaLocal, referencia.tirosPuertaVisitante,
-        { maximo: 24, rho: 0, dispersion: this.DISPERSION.tiros }),
-    };
+    const referencia = neutro || this.REFERENCIA;
+    const base = this._basesNeutras(referencia);
 
     const opcion = (clave, nombre, probabilidad, probabilidadBase) => {
       if (!Number.isFinite(probabilidad) || !Number.isFinite(probabilidadBase)) return null;
@@ -1087,7 +1142,195 @@ const Logica = {
         })));
     }
 
+    /* --- tarjetas --- */
+    const tar = proyeccion.distribucionTarjetas;
+    if (tar) {
+      agregar("tarjetas", "Tarjetas", `${this.numeroCorto(proyeccion.totalTarjetas)} tarjetas esperadas`,
+        lineas.tarjetas.map((linea) => ({
+          valor: linea,
+          etiqueta: `Línea ${this.textoLinea(linea)}`,
+          opciones: parLinea("tarjetas",
+            `Más de ${this.textoLinea(linea)} tarjetas`, `Menos de ${this.textoLinea(linea)} tarjetas`,
+            linea, this.probabilidadSobre(tar.totales, linea), this.probabilidadSobre(base.tarjetas.totales, linea)),
+        })));
+      agregar("tarjetasEquipo", "Tarjetas por equipo", "amarillas + rojas de cada lado",
+        lineas.tarjetasEquipo.map((linea) => ({
+          valor: linea,
+          etiqueta: `Línea ${this.textoLinea(linea)}`,
+          opciones: [
+            ...parLinea("tarjetasLocal",
+              `${nombreLocal}: más de ${this.textoLinea(linea)} tarjetas`,
+              `${nombreLocal}: menos de ${this.textoLinea(linea)} tarjetas`, linea,
+              this.probabilidadEquipo(proyeccion.tarjetasA, linea, this.DISPERSION.tarjetas),
+              this.probabilidadEquipo(base.tarjetasLocal, linea, this.DISPERSION.tarjetas)),
+            ...parLinea("tarjetasVisitante",
+              `${nombreVisitante}: más de ${this.textoLinea(linea)} tarjetas`,
+              `${nombreVisitante}: menos de ${this.textoLinea(linea)} tarjetas`, linea,
+              this.probabilidadEquipo(proyeccion.tarjetasB, linea, this.DISPERSION.tarjetas),
+              this.probabilidadEquipo(base.tarjetasVisitante, linea, this.DISPERSION.tarjetas)),
+          ],
+        })));
+    }
+
+    /* --- primera parte --- */
+    const pp = proyeccion.primeraParte;
+    if (pp) {
+      agregar("primeraParte", "1ª parte", `${this.numeroCorto((proyeccion.golesPrimeraA ?? 0) + (proyeccion.golesPrimeraB ?? 0))} goles antes del descanso`,
+        lineas.primeraParte.map((linea) => ({
+          valor: linea,
+          etiqueta: `Línea ${this.textoLinea(linea)}`,
+          opciones: parLinea("golesPrimera",
+            `1ª parte: más de ${this.textoLinea(linea)} goles`, `1ª parte: menos de ${this.textoLinea(linea)} goles`,
+            linea, this.probabilidadSobre(pp.totales, linea), this.probabilidadSobre(base.primera.totales, linea)),
+        })));
+      agregar("descanso", "Descanso", "quién gana al medio tiempo", [{
+        opciones: [
+          opcion("descansoLocal", `Descanso: gana ${nombreLocal}`, pp.victoriaA, base.primera.victoriaA),
+          opcion("descansoEmpate", "Descanso: empate", pp.empate, base.primera.empate),
+          opcion("descansoVisitante", `Descanso: gana ${nombreVisitante}`, pp.victoriaB, base.primera.victoriaB),
+        ],
+      }]);
+    }
+
     return familias;
+  },
+
+  /* ---------- Explorador de lineas ----------
+     La version web de la «curva % por línea» de la app Android: para cada
+     mercado, la probabilidad de superar TODAS las lineas de su rango, junto a
+     la del escenario neutral. Sirve para ver de un vistazo donde esta el filo
+     (la ultima linea que aguanta por encima del 50 %) y cuanto se aparta el
+     partido de lo normal en su liga en cada tramo. */
+  RANGOS: {
+    goles: [0.5, 6.5], corners: [5.5, 14.5], tiros: [3.5, 13.5], tarjetas: [1.5, 8.5],
+    primeraParte: [0.5, 3.5], cornersEquipo: [1.5, 8.5], tirosEquipo: [0.5, 7.5], tarjetasEquipo: [0.5, 4.5],
+  },
+
+  exploradorDeLineas(proyeccion, neutro = null, { nombreLocal = "Local", nombreVisitante = "Visitante" } = {}) {
+    if (!proyeccion?.resultado) return [];
+    const base = this._basesNeutras(neutro || this.REFERENCIA);
+    const referencia = neutro || this.REFERENCIA;
+    const lineas = ([desde, hasta]) => {
+      const salida = [];
+      for (let l = desde; l <= hasta + 1e-9; l += 1) salida.push(Number(l.toFixed(1)));
+      return salida;
+    };
+    const total = (clave, nombre, dist, distBase) => dist && distBase ? {
+      clave, nombre,
+      puntos: lineas(this.RANGOS[clave]).map((linea) => ({
+        linea,
+        probabilidad: this.probabilidadSobre(dist.totales, linea),
+        base: this.probabilidadSobre(distBase.totales, linea),
+      })),
+    } : null;
+    const equipo = (clave, nombre, lambda, lambdaBase, dispersion, rango) => Number.isFinite(lambda) ? {
+      clave, nombre,
+      puntos: lineas(this.RANGOS[rango]).map((linea) => ({
+        linea,
+        probabilidad: this.probabilidadEquipo(lambda, linea, dispersion),
+        base: this.probabilidadEquipo(lambdaBase, linea, dispersion),
+      })),
+    } : null;
+    return [
+      total("goles", "Goles del partido", proyeccion.resultado, base.resultado),
+      total("primeraParte", "Goles en la 1ª parte", proyeccion.primeraParte, base.primera),
+      total("corners", "Córners del partido", proyeccion.distribucionCorners, base.corners),
+      equipo("cornersLocal", `Córners · ${nombreLocal}`, proyeccion.cornersA, referencia.cornersLocal, this.DISPERSION.corners, "cornersEquipo"),
+      equipo("cornersVisitante", `Córners · ${nombreVisitante}`, proyeccion.cornersB, referencia.cornersVisitante, this.DISPERSION.corners, "cornersEquipo"),
+      total("tarjetas", "Tarjetas del partido", proyeccion.distribucionTarjetas, base.tarjetas),
+      equipo("tarjetasLocal", `Tarjetas · ${nombreLocal}`, proyeccion.tarjetasA, base.tarjetasLocal, this.DISPERSION.tarjetas, "tarjetasEquipo"),
+      equipo("tarjetasVisitante", `Tarjetas · ${nombreVisitante}`, proyeccion.tarjetasB, base.tarjetasVisitante, this.DISPERSION.tarjetas, "tarjetasEquipo"),
+      total("tiros", "Tiros a puerta del partido", proyeccion.distribucionTiros, base.tiros),
+      equipo("tirosLocal", `A puerta · ${nombreLocal}`, proyeccion.tirosPuertaA, referencia.tirosPuertaLocal, this.DISPERSION.tiros, "tirosEquipo"),
+      equipo("tirosVisitante", `A puerta · ${nombreVisitante}`, proyeccion.tirosPuertaB, referencia.tirosPuertaVisitante, this.DISPERSION.tiros, "tirosEquipo"),
+    ].filter(Boolean).map((mercado) => {
+      // El filo: la linea mas alta cuyo «más de» sigue por encima del 50 %,
+      // y la mas baja cuyo «menos de» lo esta.
+      const sobre = mercado.puntos.filter((p) => p.probabilidad >= 50);
+      const bajo = mercado.puntos.filter((p) => p.probabilidad < 50);
+      return {
+        ...mercado,
+        filoMas: sobre.length ? sobre[sobre.length - 1] : null,
+        filoMenos: bajo.length ? bajo[0] : null,
+      };
+    });
+  },
+
+  /* ---------- Agregados para graficos ---------- */
+
+  /** Goles y tarjetas por tramo de 15 minutos, desde las incidencias con minuto.
+      El descuento de cada parte cae en su ultimo tramo (45+ y 90+). */
+  TRAMOS: [[1, 15], [16, 30], [31, 45], [46, 60], [61, 75], [76, 130]],
+
+  incidenciasPorTramo(filas) {
+    const conDatos = filas.filter((f) => Array.isArray(f.incidencias));
+    const tramos = this.TRAMOS.map(([desde, hasta]) => ({
+      desde, hasta, etiqueta: hasta > 90 ? `${desde}-90+` : `${desde}-${hasta}`,
+      golesFavor: 0, golesContra: 0, tarjetasPropias: 0, tarjetasRival: 0,
+    }));
+    const tramoDe = (minuto) => tramos.find((t) => minuto >= t.desde && minuto <= t.hasta)
+      || (minuto > 45 && minuto < 46 ? tramos[2] : null);
+    for (const fila of conDatos) {
+      for (const inc of fila.incidencias) {
+        const tramo = tramoDe(inc.minuto);
+        if (!tramo) continue;
+        const esGol = inc.tipo === "g" || inc.tipo === "p" || inc.tipo === "o";
+        if (esGol) tramo[inc.propio ? "golesFavor" : "golesContra"]++;
+        else if (inc.tipo === "a" || inc.tipo === "r") tramo[inc.propio ? "tarjetasPropias" : "tarjetasRival"]++;
+      }
+    }
+    return { n: conDatos.length, total: filas.length, tramos };
+  },
+
+  /** Lo normal en una competicion: la vara de medir de cualquier cifra de
+      un partido suyo. Solo con partidos jugados y, en cada mercado, solo con
+      los que traen el dato — un hueco no cuenta como «no pasó». */
+  perfilCompeticion(datos, { desde = null } = {}) {
+    const jugados = (datos?.partidos || []).filter((p) => p.estado === "jugado"
+      && Number.isFinite(p.local?.goles) && Number.isFinite(p.visitante?.goles)
+      && (!desde || new Date(p.fecha) >= desde));
+    if (!jugados.length) return null;
+    const pct = (lista, prueba) => lista.length ? (lista.filter(prueba).length * 100) / lista.length : null;
+    const med = (lista, valor) => lista.length ? lista.reduce((s, p) => s + valor(p), 0) / lista.length : null;
+    const est = (p, lado, campo) => p[lado].estadisticas?.[campo];
+    const conCorners = jugados.filter((p) => Number.isFinite(est(p, "local", "corners")) && Number.isFinite(est(p, "visitante", "corners")));
+    const tarjetas = (p, lado) => {
+      const e = p[lado].estadisticas || {};
+      return Number.isFinite(e.amarillas) && Number.isFinite(e.rojas) ? e.amarillas + e.rojas : null;
+    };
+    const conTarjetas = jugados.filter((p) => tarjetas(p, "local") !== null && tarjetas(p, "visitante") !== null);
+    const conPrimera = jugados.filter((p) => Number.isFinite(est(p, "local", "goles1t")) && Number.isFinite(est(p, "visitante", "goles1t")));
+    const goles = (p) => p.local.goles + p.visitante.goles;
+    const corners = (p) => est(p, "local", "corners") + est(p, "visitante", "corners");
+    const totalTarjetas = (p) => tarjetas(p, "local") + tarjetas(p, "visitante");
+    const golesPrimera = (p) => est(p, "local", "goles1t") + est(p, "visitante", "goles1t");
+    // Distribucion del total de goles (0..6+), para el histograma de la liga
+    const reparto = Array.from({ length: 7 }, (_, g) => ({
+      goles: g === 6 ? "6+" : String(g),
+      porcentaje: pct(jugados, (p) => g === 6 ? goles(p) >= 6 : goles(p) === g),
+    }));
+    return {
+      partidos: jugados.length,
+      desde: jugados.reduce((m, p) => p.fecha < m ? p.fecha : m, jugados[0].fecha),
+      golesPorPartido: med(jugados, goles),
+      over25: pct(jugados, (p) => goles(p) > 2.5),
+      ambos: pct(jugados, (p) => p.local.goles > 0 && p.visitante.goles > 0),
+      local: pct(jugados, (p) => p.local.goles > p.visitante.goles),
+      empate: pct(jugados, (p) => p.local.goles === p.visitante.goles),
+      visitante: pct(jugados, (p) => p.local.goles < p.visitante.goles),
+      reparto,
+      partidosCorners: conCorners.length,
+      cornersPorPartido: med(conCorners, corners),
+      over95Corners: pct(conCorners, (p) => corners(p) > 9.5),
+      partidosTarjetas: conTarjetas.length,
+      tarjetasPorPartido: med(conTarjetas, totalTarjetas),
+      over45Tarjetas: pct(conTarjetas, (p) => totalTarjetas(p) > 4.5),
+      partidosPrimera: conPrimera.length,
+      fraccionPrimera: conPrimera.length
+        ? conPrimera.reduce((s, p) => s + golesPrimera(p), 0) / Math.max(1, conPrimera.reduce((s, p) => s + goles(p), 0))
+        : null,
+      over05Primera: pct(conPrimera, (p) => golesPrimera(p) > 0.5),
+    };
   },
 
   /** 2,7 para las notas de cabecera. Null se convierte en un guion. */
@@ -1109,6 +1352,15 @@ const Logica = {
     victoriaVisitante: { lado: "b", prueba: (f) => f.resultado === "W" },
     ambosSi: { lado: "ambos", prueba: (f) => f.golesFavor > 0 && f.golesContra > 0 },
     ambosNo: { lado: "ambos", prueba: (f) => !(f.golesFavor > 0 && f.golesContra > 0) },
+    // Al descanso: sin goles por mitad en ese partido, no cuenta (null).
+    descansoLocal: { lado: "a", prueba: (f) => Logica._descanso(f, (a, b) => a > b) },
+    descansoEmpate: { lado: "ambos", prueba: (f) => Logica._descanso(f, (a, b) => a === b) },
+    descansoVisitante: { lado: "b", prueba: (f) => Logica._descanso(f, (a, b) => a > b) },
+  },
+
+  _descanso(fila, comparar) {
+    return Number.isFinite(fila.goles1t) && Number.isFinite(fila.goles1tContra)
+      ? comparar(fila.goles1t, fila.goles1tContra) : null;
   },
 
   /** Total de una métrica en un partido, o null si falta algún lado. */
@@ -1165,6 +1417,8 @@ const Logica = {
       goles: (f) => this._total(f, "golesFavor", "golesContra"),
       corners: (f) => this._total(f, "cornersFavor", "cornersContra"),
       tiros: (f) => this._total(f, "tirosPuerta", "tirosPuertaContra"),
+      tarjetas: (f) => this._total(f, "tarjetas", "tarjetasContra"),
+      golesPrimera: (f) => this._total(f, "goles1t", "goles1tContra"),
     };
     if (familia in totales) {
       const prueba = (f) => {
@@ -1180,6 +1434,8 @@ const Logica = {
       cornersVisitante: ["b", "cornersFavor"],
       tirosLocal: ["a", "tirosPuerta"],
       tirosVisitante: ["b", "tirosPuerta"],
+      tarjetasLocal: ["a", "tarjetas"],
+      tarjetasVisitante: ["b", "tarjetas"],
     };
     if (familia in propios) {
       const [lado, campo] = propios[familia];
@@ -1286,6 +1542,8 @@ const Logica = {
       tirosContra: this.media(filas, "tirosContra"),
       tirosPuerta: this.media(filas, "tirosPuerta"),
       posesion: this.media(filas, "posesion"),
+      tarjetas: this.media(filas, "tarjetas"),
+      tarjetasContra: this.media(filas, "tarjetasContra"),
       porteriasCero: cuenta((f) => f.golesContra === 0),
       ambosMarcan: cuenta((f) => f.golesFavor > 0 && f.golesContra > 0),
     };
@@ -1407,6 +1665,7 @@ const Logica = {
       { clave: "tiros", etiqueta: "Tiros", mejor: "alto", decimales: 1 },
       { clave: "tirosPuerta", etiqueta: "Tiros a puerta", mejor: "alto", decimales: 1 },
       { clave: "posesion", etiqueta: "Posesión (%)", mejor: null, decimales: 1 },
+      { clave: "tarjetas", etiqueta: "Tarjetas", mejor: null, decimales: 1 },
     ];
     return definiciones
       .filter(({ clave }) => perfilA[clave] !== null && perfilB[clave] !== null)
@@ -1491,6 +1750,23 @@ const Logica = {
       lecturas.push({
         tono: "bueno",
         texto: `Dejó la portería a cero en ${resumen.porteriasCero} de ${n} partidos.`,
+      });
+    }
+
+    const conPrimera = filas.filter((f) => Number.isFinite(f.goles1t) && Number.isFinite(f.goles1tContra));
+    if (conPrimera.length >= 3) {
+      const marcaPrimero = this.cuota(conPrimera, (f) => f.goles1t + f.goles1tContra > 0);
+      lecturas.push({
+        tono: "neutro",
+        texto: `Hubo gol antes del descanso en ${marcaPrimero.veces} de ${conPrimera.length} (${Math.round(marcaPrimero.porcentaje)}%).`,
+      });
+    }
+    const conTarjetas = filas.filter((f) => Number.isFinite(f.tarjetas) && Number.isFinite(f.tarjetasContra));
+    if (conTarjetas.length >= 3) {
+      const muchas = this.cuota(conTarjetas, (f) => f.tarjetas + f.tarjetasContra > 4.5);
+      lecturas.push({
+        tono: "neutro",
+        texto: `Más de 4,5 tarjetas en ${muchas.veces} de ${conTarjetas.length} (${Math.round(muchas.porcentaje)}%).`,
       });
     }
     return lecturas;

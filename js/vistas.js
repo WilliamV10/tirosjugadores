@@ -86,8 +86,61 @@ const Vistas = {
           p.origen === "ratings" ? `+3,5: ${porcentaje(Logica.probabilidadEquipo(p.tirosPuertaB, 3.5, Logica.DISPERSION.tiros))}` : "media ponderada propia", "b"),
       ],
     };
+    const nombreA = ladoA.equipo.displayName;
+    const nombreB = ladoB.equipo.displayName;
+    const pp = p.primeraParte;
+    grupos.primera = pp ? [
+      dato(`1ª parte · ${nombreA}`, numero(p.golesPrimeraA), `${Formato.porcentaje(p.fraccionPrimera * 100)} de sus goles esperados`, "a"),
+      dato("Goles antes del descanso", numero(p.golesPrimeraA + p.golesPrimeraB),
+        `+0,5: ${frecuencia(Logica.probabilidadSobre(pp.totales, 0.5))} · +1,5: ${porcentaje(Logica.probabilidadSobre(pp.totales, 1.5))}`, "central"),
+      dato(`1ª parte · ${nombreB}`, numero(p.golesPrimeraB), "misma fracción de la liga", "b"),
+      dato("Al descanso", `${porcentaje(pp.victoriaA)} · ${porcentaje(pp.empate)} · ${porcentaje(pp.victoriaB)}`,
+        `gana ${nombreA} · empate · gana ${nombreB}`, "central"),
+    ] : [dato("1ª parte", "–", "sin proyección de goles", "central")];
+    const tar = p.distribucionTarjetas;
+    grupos.tarjetas = tar ? [
+      dato(`Tarjetas · ${nombreA}`, numero(p.tarjetasA),
+        `+1,5: ${porcentaje(Logica.probabilidadEquipo(p.tarjetasA, 1.5, Logica.DISPERSION.tarjetas))} · +2,5: ${porcentaje(Logica.probabilidadEquipo(p.tarjetasA, 2.5, Logica.DISPERSION.tarjetas))}`, "a"),
+      dato("Total de tarjetas", numero(p.totalTarjetas),
+        `+3,5: ${porcentaje(Logica.probabilidadSobre(tar.totales, 3.5))} · +4,5: ${frecuencia(Logica.probabilidadSobre(tar.totales, 4.5))}`, "central"),
+      dato(`Tarjetas · ${nombreB}`, numero(p.tarjetasB),
+        `+1,5: ${porcentaje(Logica.probabilidadEquipo(p.tarjetasB, 1.5, Logica.DISPERSION.tarjetas))} · +2,5: ${porcentaje(Logica.probabilidadEquipo(p.tarjetasB, 2.5, Logica.DISPERSION.tarjetas))}`, "b"),
+    ] : [dato("Tarjetas", "–", "sin incidencias con minuto para estos equipos", "central")];
+    grupos.lineas = [];
     const items = grupos[vista] || grupos.goles;
-    const titulos = { resultado: "Probabilidades estimadas 1X2", goles: "Proyección de goles", corners: "Proyección de córners", tiros: "Proyección de tiros" };
+    const titulos = {
+      resultado: "Probabilidades estimadas 1X2", goles: "Proyección de goles", primera: "Primera parte",
+      corners: "Proyección de córners", tarjetas: "Proyección de tarjetas", tiros: "Proyección de tiros",
+      lineas: "Explorador de líneas",
+    };
+    // Piezas graficas de cada vista, debajo de las cifras
+    const extras = [];
+    if (vista === "resultado" && resultadoConcluyente) {
+      extras.push(UI.el("h3", { class: "subtitulo-grafico" }, ["Marcador exacto"]),
+        Graficos.mapaMarcadores(p.resultado.matriz, { nombreA, nombreB }));
+    }
+    const histogramaDe = (totales, maximo, unidad) => {
+      const agrupados = new Array(maximo + 1).fill(0);
+      totales.forEach((prob, valor) => { agrupados[Math.min(maximo, valor)] += prob; });
+      return Graficos.histograma(agrupados.map((valor, i) => ({
+        etiqueta: i === maximo ? `${i}+` : String(i), titulo: `${i === maximo ? `${i} o más` : i} ${unidad}`, valor,
+      })), { nombre: "escenarios" });
+    };
+    if (vista === "goles" && p.resultado) {
+      extras.push(UI.el("h3", { class: "subtitulo-grafico" }, ["Reparto del total de goles"]), histogramaDe(p.resultado.totales, 7, "goles"));
+    }
+    if (vista === "tarjetas" && tar) {
+      extras.push(UI.el("h3", { class: "subtitulo-grafico" }, ["Reparto del total de tarjetas"]), histogramaDe(tar.totales, 10, "tarjetas"));
+    }
+    if (vista === "corners" && p.distribucionCorners) {
+      extras.push(UI.el("h3", { class: "subtitulo-grafico" }, ["Reparto del total de córners"]), histogramaDe(p.distribucionCorners.totales, 16, "córners"));
+    }
+    if (vista === "lineas") {
+      extras.push(Graficos.exploradorLineas(
+        Logica.exploradorDeLineas(p, opciones.neutro, { nombreLocal: nombreA, nombreVisitante: nombreB }),
+        { seleccion: opciones.mercadoLineas, alCambiar: opciones.alCambiarMercadoLineas },
+      ));
+    }
     const barraResultado = vista === "resultado" && resultadoConcluyente
       ? UI.el("div", {
         class: "resultado-barra",
@@ -106,8 +159,11 @@ const Vistas = {
       : null;
     return UI.tarjeta(titulos[vista] || titulos.goles, [
       ...(barraResultado ? [barraResultado] : []),
-      UI.el("div", { class: `proyeccion-grid vista-${vista}` }, items),
-      UI.el("p", { class: "nota" }, [contextoResultado || "Estimación transparente basada en los partidos filtrados; no es xG ni garantiza un resultado."]),
+      ...(items.length ? [UI.el("div", { class: `proyeccion-grid vista-${vista}` }, items)] : []),
+      ...extras,
+      UI.el("p", { class: "nota" }, [contextoResultado || (vista === "lineas"
+        ? "Cada línea sale de la misma rejilla que el resto de la ficha; el gris es un partido entre dos equipos medios de esta competición."
+        : "Estimación transparente basada en los partidos filtrados; no es xG ni garantiza un resultado.")]),
       ...this.notaCalibracion(opciones.calibracion, vista),
       ...(vista === "resultado" ? [UI.el("p", { class: "nota advertencia-modelo" }, [
         p.origen !== "ratings" && p.confianza.etiqueta === "baja"
@@ -121,7 +177,11 @@ const Vistas = {
   notaCalibracion(calibracion, vista) {
     // Sólo hay curva medida para los mercados que el backtest evalúa. La vista
     // de tiros no tiene ninguna, y enseñarle la del 1X2 sería engañoso.
-    const curva = calibracion?.curvas?.[{ resultado: "resultado", goles: "goles", corners: "corners" }[vista]];
+    // Primero la curva por familia (generar-modelo.js desde el 26-09-2026);
+    // si el modelo publicado es anterior, las cuatro curvas de siempre.
+    const familia = { resultado: "resultado", goles: "goles", primera: "primeraParte", corners: "corners", tarjetas: "tarjetas", tiros: "tiros" }[vista];
+    const curva = calibracion?.familias?.[familia]?.curva
+      || calibracion?.curvas?.[{ resultado: "resultado", goles: "goles", corners: "corners" }[vista]];
     if (!curva?.length) return [];
     const tramos = curva.filter((punto) => punto.n >= 100).slice(-3);
     if (!tramos.length) return [];
@@ -337,19 +397,24 @@ const Vistas = {
       UI.celdaSede(p.enCasa),
       UI.celdaResultado(p.resultado),
       UI.el("td", { class: "destacado" }, [`${p.golesFavor}-${p.golesContra}`]),
+      UI.el("td", { class: "num tenue" }, [Number.isFinite(p.goles1t) ? `${p.goles1t}-${p.goles1tContra}` : "–"]),
+      UI.el("td", { class: "num" }, [Number.isFinite(p.tarjetas) ? `${p.tarjetas}-${p.tarjetasContra}` : "–"]),
       UI.celdaBarra(p.golesFavor + p.golesContra, maxGoles),
     ]));
 
     const tabla = UI.tarjeta(
       `Últimos ${partidos.length} partidos de ${equipo.displayName}`,
       UI.tabla(
-        ["Fecha", "Rival", "Competición", "Sede", "Res", "Marcador", { texto: "Goles", num: true }],
+        ["Fecha", "Rival", "Competición", "Sede", "Res", "Marcador", { texto: "Descanso", num: true }, { texto: "Tarjetas", num: true }, { texto: "Goles", num: true }],
         filas,
       ),
     );
 
     const analisis = Logica.analizarSerie(partidos, (p) => p.golesFavor + p.golesContra, linea);
-    this.pintar(cabecera, tiles, this.panelSerie("Probabilidad y distribución de goles", analisis, `Más de ${String(linea).replace(".", ",")} goles`), UI.tarjetaLecturas(Logica.lecturasEquipo(partidos, resumen)), grafico, tabla);
+    this.pintar(cabecera, tiles, this.panelSerie("Probabilidad y distribución de goles", analisis, `Más de ${String(linea).replace(".", ",")} goles`), UI.tarjetaLecturas(Logica.lecturasEquipo(partidos, resumen)), grafico,
+      Graficos.tarjetaTramos(partidos),
+      Graficos.tarjetaTramos(partidos, { titulo: "Cuándo ven tarjetas", metrica: "tarjetas" }),
+      tabla);
   },
 
   /* ============================================================
@@ -507,6 +572,10 @@ const Vistas = {
       { clave: "cornersEquipo", nombre: "Córners por equipo", criterio: "ventaja" },
       { clave: "tiros", nombre: "Tiros a puerta", criterio: "ventaja" },
       { clave: "tirosEquipo", nombre: "Tiros por equipo", criterio: "ventaja" },
+      { clave: "tarjetas", nombre: "Tarjetas", criterio: "ventaja" },
+      { clave: "tarjetasEquipo", nombre: "Tarjetas por equipo", criterio: "ventaja" },
+      { clave: "primeraParte", nombre: "1ª parte", criterio: "ventaja" },
+      { clave: "descanso", nombre: "Descanso", criterio: "ventaja" },
     ];
     const pestanaActiva = PESTANAS.find((p) => p.clave === mercado) || PESTANAS[0];
 
@@ -637,6 +706,7 @@ const Vistas = {
             ["Rango de goles", distribucion?.rango || "–"],
             ["Córners", Number.isFinite(r.totalCorners) ? Formato.numero(r.totalCorners) : "–"],
             ["Tiros a puerta", Number.isFinite(r.totalTirosPuerta) ? Formato.numero(r.totalTirosPuerta) : "–"],
+            ["Tarjetas", Number.isFinite(r.totalTarjetas) ? Formato.numero(r.totalTarjetas) : "–"],
           ].map(([k, v]) => UI.el("div", {}, [UI.el("strong", {}, [String(v)]), UI.el("span", {}, [k])]))),
           UI.el("p", { class: "nota" }, [`Ratings de ataque y defensa · ${r.motivoConfianza}.`]),
           tablaFamilias(r),
@@ -681,6 +751,10 @@ const Vistas = {
       ...(pestanasLinea ? [pestanasLinea] : []),
       interruptor,
       ayuda,
+      ...(radar.calibracion?.familias ? [UI.el("details", { class: "radar-ayuda" }, [
+        UI.el("summary", {}, ["¿Cuánto acierta cada mercado?"]),
+        Graficos.autonomo((estado) => Graficos.calibracion(radar.calibracion.familias, estado)),
+      ])] : []),
       UI.el("p", { class: "nota" }, [`${explicacion} ${notaCalibrada}`]),
       seleccion.length
         ? UI.el("div", { class: "radar-lista" }, seleccion.slice(0, 12).map(fichaOportunidad))
@@ -831,7 +905,20 @@ const Vistas = {
           cruce("Goles", ladoA.perfil.golesFavor, ladoB.perfil.golesContra, ladoB.perfil.golesFavor, ladoA.perfil.golesContra),
           cruce("Córners", ladoA.perfil.cornersFavor, ladoB.perfil.cornersContra, ladoB.perfil.cornersFavor, ladoA.perfil.cornersContra),
           cruce("Tiros", ladoA.perfil.tiros, ladoB.perfil.tirosContra, ladoB.perfil.tiros, ladoA.perfil.tirosContra),
+          ...(Number.isFinite(ladoA.perfil.tarjetas) && Number.isFinite(ladoB.perfil.tarjetas)
+            ? [cruce("Tarjetas", ladoA.perfil.tarjetas, ladoB.perfil.tarjetasContra, ladoB.perfil.tarjetas, ladoA.perfil.tarjetasContra)] : []),
         ])]),
+        UI.el("section", {}, [UI.el("h3", {}, ["Cuándo marcan y cuándo encajan"]), UI.el("div", { class: "dos-graficos" }, [ladoA, ladoB].map((lado) => {
+          const datos = Logica.incidenciasPorTramo(lado.filas);
+          return UI.el("div", {}, [
+            UI.el("h3", {}, [`${lado.equipo.displayName} · ${datos.n} partidos`]),
+            datos.n >= 3 ? Graficos.columnasAgrupadas({
+              grupos: datos.tramos.map((t) => ({ ...t, titulo: `Minutos ${t.etiqueta}`, sub: lado.equipo.displayName })),
+              series: [{ clave: "golesFavor", nombre: "a favor", clase: "azul" }, { clave: "golesContra", nombre: "en contra", clase: "clara" }],
+              alto: 150,
+            }) : UI.el("p", { class: "nota" }, ["Sin incidencias con minuto."]),
+          ]);
+        })), Graficos.leyenda([["azul", "Goles a favor"], ["clara", "Goles en contra"]])]),
         UI.el("section", {}, [UI.el("h3", {}, ["Diferenciales de producción"]), UI.el("div", { class: "ventanas-grid" }, [ladoA, ladoB].map((lado) => UI.el("div", {}, [
           UI.el("strong", {}, [lado.equipo.displayName]),
           UI.el("span", {}, [`Goles ${Formato.numero(diferencial(lado.perfil, "golesFavor", "golesContra") ?? 0, 1)} · Córners ${Formato.numero(diferencial(lado.perfil, "cornersFavor", "cornersContra") ?? 0, 1)} · Tiros ${Formato.numero(diferencial(lado.perfil, "tiros", "tirosContra") ?? 0, 1)}`]),
@@ -846,7 +933,8 @@ const Vistas = {
     ]);
   },
 
-  rankings({ competiciones = [], slug = "", limite = 10, categoria = "forma", filas = [], cargando = false }, alCambiar) {
+  rankings({ competiciones = [], slug = "", limite = 10, categoria = "forma", filas = [], cargando = false,
+    perfil = null, fuerza = [], mediaGoles = null, calibracion = null }, alCambiar) {
     const selectorLiga = UI.el("select", { class: "agenda-filtro", "aria-label": "Competición del ranking" },
       competiciones.map((c) => UI.el("option", { value: c.slug }, [c.nombre])));
     selectorLiga.value = slug;
@@ -854,7 +942,8 @@ const Vistas = {
       [5, 10, 15, 20].map((n) => UI.el("option", { value: n }, [`Últimos ${n}`])));
     selectorMuestra.value = String(limite);
     const selectorCategoria = UI.el("select", { class: "agenda-filtro", "aria-label": "Categoría del ranking" }, [
-      ["forma", "Forma"], ["ataque", "Ataque"], ["defensa", "Defensa"], ["tiros", "Tiros"], ["corners", "Córners"], ["consistencia", "Consistencia"],
+      ["forma", "Forma"], ["ataque", "Ataque"], ["defensa", "Defensa"], ["tiros", "Tiros"], ["corners", "Córners"],
+      ["tarjetas", "Tarjetas"], ["primeraParte", "Goles en la 1ª parte"], ["consistencia", "Consistencia"],
     ].map(([valor, texto]) => UI.el("option", { value: valor }, [texto])));
     selectorCategoria.value = categoria;
     const cambiar = () => alCambiar(selectorLiga.value, Number(selectorMuestra.value), selectorCategoria.value);
@@ -869,7 +958,7 @@ const Vistas = {
     ]);
     if (cargando) return this.pintar(cabecera, UI.el("div", { class: "esqueleto esqueleto-grafico" }));
     const tabla = UI.tablaPaginada(
-      ["#", "Equipo", "PJ", "V-E-D", { texto: "Pts/PJ", num: true }, { texto: "GF-GC", num: true }, { texto: "Córners", num: true }, { texto: "Tiros", num: true }, { texto: "A puerta", num: true }, { texto: "Cons.", num: true }, { texto: "+2,5", num: true }, { texto: "+9,5 cór.", num: true }],
+      ["#", "Equipo", "PJ", "V-E-D", { texto: "Pts/PJ", num: true }, { texto: "GF-GC", num: true }, { texto: "Córners", num: true }, { texto: "Tiros", num: true }, { texto: "A puerta", num: true }, { texto: "Tarj.", num: true }, { texto: "Cons.", num: true }, { texto: "+2,5", num: true }, { texto: "+9,5 cór.", num: true }],
       filas,
       (r) => UI.el("tr", {}, [
         UI.el("td", { class: "ranking-pos" }, [String(r.posicion)]),
@@ -880,6 +969,7 @@ const Vistas = {
         UI.el("td", { class: "num" }, [r.corners === null ? "–" : Formato.numero(r.corners, 1)]),
         UI.el("td", { class: "num" }, [r.tiros === null ? "–" : Formato.numero(r.tiros, 1)]),
         UI.el("td", { class: "num destacado" }, [r.tirosPuerta === null ? "–" : Formato.numero(r.tirosPuerta, 1)]),
+        UI.el("td", { class: "num" }, [r.tarjetas === null ? "–" : Formato.numero(r.tarjetas, 1)]),
         UI.el("td", { class: "num" }, [`${Formato.numero(r.consistencia, 0)}%`]),
         UI.el("td", { class: "num" }, [`${Formato.numero(r.over25, 0)}%`]),
         UI.el("td", { class: "num" }, [r.over95Corners === null ? "–" : `${Formato.numero(r.over95Corners, 0)}%`]),
@@ -889,6 +979,7 @@ const Vistas = {
     const valorCategoria = (r) => ({
       forma: r.ppp, ataque: r.gf / r.pj, defensa: r.gc / r.pj,
       tiros: r.tiros ?? 0, corners: r.corners ?? 0, consistencia: r.consistencia,
+      tarjetas: r.tarjetas ?? 0, primeraParte: r.goles1t ?? 0,
     })[categoria] ?? r.ppp;
     const extremos = [...filas.slice(0, 5), ...filas.slice(-5).reverse()];
     const maximo = Math.max(1, ...extremos.map(valorCategoria));
@@ -898,7 +989,38 @@ const Vistas = {
         UI.el("span", {}, [r.nombre]), UI.el("i", { style: `width:${valorCategoria(r) / maximo * 100}%` }), UI.el("strong", {}, [Formato.numero(valorCategoria(r), categoria === "consistencia" ? 0 : 2)]),
       ]))),
     ]);
-    this.pintar(cabecera, lideres, UI.tarjeta(`Ranking · ${selectorCategoria.options[selectorCategoria.selectedIndex]?.text || "Forma"}`, [tabla, UI.el("p", { class: "nota" }, ["La posición responde a la categoría elegida. La consistencia penaliza la variación de goles entre partidos."])]));
+    const nombreLiga = competiciones.find((c) => c.slug === slug)?.nombre || slug;
+    const pct = (v) => Graficos.pct(v);
+    const tarjetaPerfil = perfil ? UI.tarjeta(`Cómo es ${nombreLiga}`, [
+      UI.el("div", { class: "perfil-liga" }, [
+        ["Goles por partido", Formato.numero(perfil.golesPorPartido, 2), `más de 2,5: ${pct(perfil.over25)}`],
+        ["Ambos marcan", pct(perfil.ambos), `${perfil.partidos} partidos`],
+        ["Local · empate · visita", `${pct(perfil.local)} · ${pct(perfil.empate)} · ${pct(perfil.visitante)}`, "reparto del 1X2"],
+        ["Goles en la 1ª parte", perfil.fraccionPrimera === null ? "–" : pct(perfil.fraccionPrimera * 100),
+          perfil.partidosPrimera ? `gol antes del descanso: ${pct(perfil.over05Primera)}` : "sin incidencias con minuto"],
+        ["Córners por partido", perfil.cornersPorPartido === null ? "–" : Formato.numero(perfil.cornersPorPartido, 1),
+          perfil.partidosCorners ? `más de 9,5: ${pct(perfil.over95Corners)} · ${perfil.partidosCorners} con dato` : "ESPN no los publica"],
+        ["Tarjetas por partido", perfil.tarjetasPorPartido === null ? "–" : Formato.numero(perfil.tarjetasPorPartido, 1),
+          perfil.partidosTarjetas ? `más de 4,5: ${pct(perfil.over45Tarjetas)} · ${perfil.partidosTarjetas} con dato` : "sin incidencias"],
+      ].map(([etiqueta, valor, detalle]) => UI.el("div", {}, [
+        UI.el("span", {}, [etiqueta]), UI.el("strong", {}, [valor]), UI.el("small", {}, [detalle]),
+      ]))),
+      UI.el("h3", { class: "subtitulo-grafico" }, ["Total de goles por partido"]),
+      Graficos.histograma(perfil.reparto.map((r) => ({ etiqueta: r.goles, titulo: `${r.goles} goles`, valor: r.porcentaje }))),
+      UI.el("p", { class: "nota" }, [`Últimos doce meses: ${perfil.partidos} partidos jugados. Cada mercado cuenta solo los partidos que traen ese dato; un hueco de ESPN no cuenta como «no pasó».`]),
+    ]) : null;
+    const tarjetaFuerza = fuerza.length >= 4 ? UI.tarjeta("Mapa de fuerza", [
+      Graficos.mapaFuerza(fuerza, { mediaGoles: mediaGoles ?? 1.35 }),
+      UI.el("p", { class: "nota" }, [`Goles que marcaría y encajaría cada equipo contra un rival medio de la liga, según los ratings del modelo (${fuerza.length} equipos que jugaron aquí en el último año). Las líneas cruzan en la media de la competición: ${Formato.numero(mediaGoles ?? 1.35, 2)} goles por equipo.`]),
+    ]) : null;
+    const fiabilidad = calibracion?.familias ? UI.el("details", { class: "tarjeta analisis-desplegable" }, [
+      UI.el("summary", {}, [UI.el("strong", {}, ["Fiabilidad del modelo"]), UI.el("span", {}, ["lo que anuncia frente a lo que acierta, por mercado"])]),
+      UI.el("div", { class: "analisis-avanzado-contenido" }, [
+        Graficos.autonomo((estado) => Graficos.calibracion(calibracion.familias, estado)),
+      ]),
+    ]) : null;
+    this.pintar(cabecera, ...[tarjetaPerfil, tarjetaFuerza].filter(Boolean), lideres, UI.tarjeta(`Ranking · ${selectorCategoria.options[selectorCategoria.selectedIndex]?.text || "Forma"}`, [tabla, UI.el("p", { class: "nota" }, ["La posición responde a la categoría elegida. La consistencia penaliza la variación de goles entre partidos."])]),
+      ...(fiabilidad ? [fiabilidad] : []));
   },
 
   /** Cabecera del duelo: escudo, nombre y forma de cada lado, con el
@@ -1031,11 +1153,12 @@ const Vistas = {
         UI.el("td", { class: "num" }, [p.cornersFavor === null ? "–" : `${p.cornersFavor}-${p.cornersContra}`]),
         numero(p.tiros),
         numero(p.tirosPuerta, true),
+        UI.el("td", { class: "num" }, [Number.isFinite(p.tarjetas) ? `${p.tarjetas}-${p.tarjetasContra}` : "–"]),
       ]);
       return UI.el("div", { class: "tarjeta columna-equipo" }, [
         UI.el("h3", {}, [UI.el("span", { class: `punto ${letra}` }), datos.equipo.displayName]),
         UI.tablaPaginada(
-          ["Fecha", "Sede", "Rival", "Competición", "Res", { texto: "Goles", num: true }, { texto: "Córners", num: true }, { texto: "Tiros", num: true }, { texto: "A puerta", num: true }],
+          ["Fecha", "Sede", "Rival", "Competición", "Res", { texto: "Goles", num: true }, { texto: "Córners", num: true }, { texto: "Tiros", num: true }, { texto: "A puerta", num: true }, { texto: "Tarjetas", num: true }],
           datos.filas,
           crearFila,
           { clase: "mini-tabla", porPagina: 5, etiqueta: "partidos" },

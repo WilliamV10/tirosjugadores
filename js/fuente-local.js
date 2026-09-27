@@ -88,7 +88,22 @@ const FuenteLocal = {
       tiros: estadistica.tiros, tirosPuerta: estadistica.tirosPuerta,
       tirosContra: contraria.tiros, tirosPuertaContra: contraria.tirosPuerta,
       posesion: estadistica.posesion,
+      // Amarillas + rojas y goles al descanso salen de las incidencias; si el
+      // partido no las trae completas vienen a null, nunca a cero.
+      tarjetas: this.tarjetas(estadistica), tarjetasContra: this.tarjetas(contraria),
+      goles1t: estadistica.goles1t ?? null, goles1tContra: contraria.goles1t ?? null,
+      // Incidencias con minuto vistas desde este equipo: "propio" o "rival".
+      incidencias: Array.isArray(partido.inc)
+        ? partido.inc.map(([minuto, lado, tipo]) => ({
+          minuto, tipo, propio: (lado === "L") === (propio === partido.local),
+        }))
+        : null,
     };
+  },
+
+  tarjetas(estadistica) {
+    const { amarillas, rojas } = estadistica || {};
+    return Number.isFinite(amarillas) && Number.isFinite(rojas) ? amarillas + rojas : null;
   },
 
   async partidosDeEquipo(idEquipo) {

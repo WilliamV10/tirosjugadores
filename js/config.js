@@ -6,7 +6,11 @@
    ============================================================ */
 const CONFIG = {
   buscadorBase: "https://site.web.api.espn.com",
-  sitioBase: "https://site.api.espn.com",
+  // No site.api.espn.com: desde septiembre de 2026 ese host devuelve 403 a
+  // cualquier User-Agent de navegador (comprobado también en la app Android),
+  // y el navegador no deja cambiarlo. site.web.api.espn.com sirve las mismas
+  // rutas —agenda, marcador, calendario y resumen— con CORS abierto.
+  sitioBase: "https://site.web.api.espn.com",
 
   // Cuanto vale una respuesta guardada antes de volver a pedirla
   cacheMinutos: 30,
