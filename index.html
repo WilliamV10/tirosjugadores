@@ -2,216 +2,140 @@
 <html lang="es">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Apuestas — análisis de jugadores y equipos</title>
-<link rel="stylesheet" href="styles.css?v=20260926-1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MatchData — análisis de fútbol con datos</title>
+<meta name="description" content="Tiros, goles, córners, tarjetas y proyecciones de partidos a partir de datos reales de ESPN.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="styles.css?v=20261010-1">
 <!-- Scripts clásicos en orden de dependencia: así la página funciona también
      abriéndola con doble clic (los módulos ES los bloquea el navegador en file://) -->
-<script src="js/config.js?v=20260926-1" defer></script>
-<script src="js/formato.js?v=20260926-1" defer></script>
-<script src="js/logica.js?v=20260926-1" defer></script>
-<script src="js/modelo.js?v=20260926-1" defer></script>
-<script src="js/api.js?v=20260926-1" defer></script>
-<script src="js/fuente-local.js?v=20260926-1" defer></script>
-<script src="js/datos.js?v=20260926-1" defer></script>
-<script src="js/datos-jugadores.js?v=20260926-1" defer></script>
-<script src="js/ui.js?v=20260926-1" defer></script>
-<script src="js/graficos.js?v=20260926-1" defer></script>
-<script src="js/vistas.js?v=20260926-1" defer></script>
-<script src="js/app.js?v=20260926-1" defer></script>
+<script src="js/config.js?v=20261010-1" defer></script>
+<script src="js/formato.js?v=20261010-1" defer></script>
+<script src="js/logica.js?v=20261010-1" defer></script>
+<script src="js/modelo.js?v=20261010-1" defer></script>
+<script src="js/api.js?v=20261010-1" defer></script>
+<script src="js/fuente-local.js?v=20261010-1" defer></script>
+<script src="js/datos.js?v=20261010-1" defer></script>
+<script src="js/datos-jugadores.js?v=20261010-1" defer></script>
+<script src="js/ui.js?v=20261010-1" defer></script>
+<script src="js/graficos.js?v=20261010-1" defer></script>
+<script src="js/vistas.js?v=20261010-1" defer></script>
+<script src="js/app.js?v=20261010-1" defer></script>
 </head>
 <body>
-<main>
-  <div class="barra-superior">
-    <a class="marca" href="#hero" aria-label="Ir al inicio">
+<!-- Barra de la aplicación. En escritorio lleva la navegación entre modos;
+     en el móvil esa misma navegación baja al pie de la pantalla. -->
+<header class="app-barra">
+  <div class="app-barra-interior">
+    <a class="marca" href="./" aria-label="MatchData, ir al inicio" id="ir-inicio">
       <span class="marca-icono" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M4 19V9M10 19V5M16 19v-7M22 19H2"></path>
-        </svg>
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19V11M12 19V5M19 19v-6"></path></svg>
       </span>
-      <span>Match<span class="marca-acento">Data</span></span>
+      <span>Match<b>Data</b></span>
     </a>
-    <span id="fuente-datos" class="fuente-en-vivo"><span class="punto-vivo"></span>Comprobando datos…</span>
+
+    <nav class="nav-modos" id="modos" aria-label="Secciones">
+      <button type="button" class="modo" data-modo="hoy">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"></rect><path d="M3.5 10h17M8 3v4M16 3v4"></path></svg>
+        <span>Hoy</span>
+      </button>
+      <button type="button" class="modo" data-modo="comparar">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18"></path><rect x="3" y="8" width="6" height="9" rx="1.5"></rect><rect x="15" y="5" width="6" height="12" rx="1.5"></rect></svg>
+        <span>Comparar</span>
+      </button>
+      <button type="button" class="modo" data-modo="partidos">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z"></path></svg>
+        <span>Equipo</span>
+      </button>
+      <button type="button" class="modo" data-modo="corners">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 21V4"></path><path d="M6 4l9 2.6L6 9.8"></path><path d="M13.5 21a7.5 7.5 0 0 0-7.5-7.5"></path></svg>
+        <span>Córners</span>
+      </button>
+      <button type="button" class="modo" data-modo="tiros">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><circle cx="12" cy="12" r="4"></circle><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"></circle></svg>
+        <span>Jugador</span>
+      </button>
+      <button type="button" class="modo" data-modo="rankings">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V10h4v10M10 20V4h4v16M15 20v-7h4v7"></path></svg>
+        <span>Ligas</span>
+      </button>
+    </nav>
+
+    <span id="fuente-datos" class="fuente" title="Estado de los datos">
+      <span class="punto-vivo"></span><span class="fuente-texto">Comprobando datos…</span>
+    </span>
   </div>
+</header>
 
-  <header class="hero" id="hero">
-    <div class="hero-contenido">
-      <p class="lema">Análisis deportivo, sin intuiciones</p>
-      <h1 class="hero-titulo">Decide con datos.<br><span>Apuesta con criterio.</span></h1>
-      <p class="subtitulo">Explora tiros, goles, forma y córners de los últimos partidos de cualquier jugador, club o selección.</p>
-      <div class="hero-beneficios" aria-label="Características">
-        <span>Sin registro</span><span>Datos reales</span><span>Actualización automática</span>
-      </div>
+<main>
+  <!-- Portada: sin datos inventados. Las cifras las rellena App desde el índice. -->
+  <section class="portada" id="portada">
+    <p class="rotulo">Análisis de fútbol · datos reales de ESPN</p>
+    <h1 class="portada-titulo">Decide con datos,<br><span>no con corazonadas.</span></h1>
+    <p class="portada-texto">Forma, goles, córners, tarjetas y proyección de cualquier partido, con el porcentaje de acierto real del modelo a la vista.</p>
+    <dl class="portada-cifras" id="portada-cifras" aria-label="Lo que hay en la base"></dl>
+
+    <div class="portada-modos">
+      <button type="button" class="tarjeta-modo destacada" data-modo="hoy">
+        <span class="tarjeta-modo-rotulo">Empieza aquí</span>
+        <strong>Partidos de hoy</strong>
+        <span>La agenda de hoy y mañana con las oportunidades de cada partido.</span>
+      </button>
+      <button type="button" class="tarjeta-modo" data-modo="comparar">
+        <strong>Comparar dos equipos</strong>
+        <span>«América vs Tigres»: cara a cara, proyección e historial.</span>
+      </button>
+      <button type="button" class="tarjeta-modo" data-modo="partidos">
+        <strong>Un equipo</strong>
+        <span>Resultados, forma, goles por tramo y tarjetas.</span>
+      </button>
+      <button type="button" class="tarjeta-modo" data-modo="corners">
+        <strong>Córners</strong>
+        <span>Los que saca y los que concede, con sus líneas.</span>
+      </button>
+      <button type="button" class="tarjeta-modo" data-modo="tiros">
+        <strong>Tiros de un jugador</strong>
+        <span>Tiros y tiros a puerta, partido a partido.</span>
+      </button>
+      <button type="button" class="tarjeta-modo" data-modo="rankings">
+        <strong>Ligas</strong>
+        <span>Cómo es cada competición, mapa de fuerza y rankings.</span>
+      </button>
     </div>
-    <div class="hero-visual" aria-hidden="true">
-      <div class="visual-cabecera"><span>Rendimiento reciente</span><span class="visual-chip">Últimos 6</span></div>
-      <div class="visual-valor">8.7 <small>promedio</small></div>
-      <div class="visual-grafico">
-        <i style="--h:42%"></i><i style="--h:68%"></i><i style="--h:54%"></i>
-        <i style="--h:84%"></i><i style="--h:63%"></i><i style="--h:91%"></i>
-      </div>
-      <div class="visual-pie"><span>Forma sólida</span><b>+18%</b></div>
-    </div>
-  </header>
+  </section>
 
-  <nav class="modos" id="modos" aria-label="Tipo de consulta">
-    <button type="button" class="modo" data-modo="tiros">
-      <span class="modo-icono" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
-          <circle cx="12" cy="12" r="9"></circle>
-          <circle cx="12" cy="12" r="4.5"></circle>
-          <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"></circle>
-        </svg>
-      </span>
-      <span class="modo-texto">
-        <span class="modo-titulo">Tiros por jugador</span>
-        <span class="modo-desc">Tiros y tiros a puerta, partido a partido.</span>
-      </span>
-    </button>
+  <!-- Una sola página por modo: cabecera, buscador y, cuando hay resultado,
+       sus filtros. Cada modo guarda su propia búsqueda y sus filtros. -->
+  <section class="pagina" id="pagina" hidden>
+    <header class="pagina-cabecera">
+      <h1 id="pagina-titulo"></h1>
+      <p id="pagina-desc"></p>
+    </header>
 
-    <button type="button" class="modo" data-modo="partidos">
-      <span class="modo-icono" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="5" width="18" height="16" rx="2.5"></rect>
-          <path d="M3 10h18M8 3v4M16 3v4"></path>
-          <path d="M8.5 15.5l2.5 2.5 4.5-4.5"></path>
-        </svg>
-      </span>
-      <span class="modo-texto">
-        <span class="modo-titulo">Partidos de un equipo</span>
-        <span class="modo-desc">Resultados, forma y goles de un club o selección.</span>
-      </span>
-    </button>
-
-    <button type="button" class="modo" data-modo="corners">
-      <span class="modo-icono" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M6 21V4"></path>
-          <path d="M6 4l9 2.6L6 9.8"></path>
-          <path d="M13.5 21a7.5 7.5 0 0 0-7.5-7.5"></path>
-        </svg>
-      </span>
-      <span class="modo-texto">
-        <span class="modo-titulo">Córners por partido</span>
-        <span class="modo-desc">Los que saca y los que concede, con sus líneas.</span>
-      </span>
-    </button>
-
-    <button type="button" class="modo" data-modo="comparar">
-      <span class="modo-icono" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 3v18"></path>
-          <rect x="3" y="8" width="6" height="9" rx="1.5"></rect>
-          <rect x="15" y="5" width="6" height="12" rx="1.5"></rect>
-        </svg>
-      </span>
-      <span class="modo-texto">
-        <span class="modo-titulo">Comparar dos equipos</span>
-        <span class="modo-desc">«América vs Tigres», cara a cara en 8 métricas.</span>
-      </span>
-    </button>
-
-    <button type="button" class="modo" data-modo="hoy">
-      <span class="modo-icono" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="3" y="5" width="18" height="16" rx="2.5"></rect>
-          <path d="M3 10h18M8 3v4M16 3v4"></path>
-          <circle cx="12" cy="15.5" r="2.3"></circle>
-        </svg>
-      </span>
-      <span class="modo-texto">
-          <span class="modo-titulo">Partidos</span>
-          <span class="modo-desc">Agenda de hoy y mañana lista para analizar.</span>
-      </span>
-    </button>
-    <button type="button" class="modo" data-modo="rankings">
-      <span class="modo-icono" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-          <path d="M5 20V10h4v10M10 20V4h4v16M15 20v-7h4v7M3 20h18"></path>
-        </svg>
-      </span>
-      <span class="modo-texto"><span class="modo-titulo">Rankings</span><span class="modo-desc">Forma, perfil de la liga y mapa de fuerza.</span></span>
-    </button>
-  </nav>
-
-  <form class="controles" id="formulario" hidden>
-    <div class="campo">
-      <svg class="campo-lupa" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-        <circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path>
-      </svg>
-      <input type="search" id="entrada-nombre" placeholder="Buscar" autocomplete="off" required>
-    </div>
-    <select id="selector-partidos" aria-label="Número de partidos">
-      <option value="5">Últimos 5</option>
-      <option value="10" selected>Últimos 10</option>
-      <option value="15">Últimos 15</option>
-      <option value="20">Últimos 20</option>
-    </select>
-    <select id="selector-sede" aria-label="Filtrar por sede" hidden>
-      <option value="todos" selected>Local y visita</option>
-      <option value="local">Solo local</option>
-      <option value="visita">Solo visita</option>
-      <option value="partido" hidden>Local A / visita B</option>
-    </select>
-    <select id="selector-competicion" aria-label="Filtrar por competición">
-      <option value="todos" selected>Todas las competiciones</option>
-    </select>
-    <select id="selector-metrica-tiros" aria-label="Tipo de tiros" hidden>
-      <option value="tiros" selected>Tiros totales</option>
-      <option value="tirosPuerta">Tiros a puerta</option>
-    </select>
-    <select id="selector-linea" aria-label="Línea de análisis"></select>
-    <button type="button" class="secundario boton-proyeccion" id="boton-proyeccion" hidden disabled>Ver proyección</button>
-    <button type="submit" class="primario" id="boton-buscar">Analizar</button>
-  </form>
-
-  <div class="ejemplos" id="ejemplos"></div>
-  <div id="estado" class="estado" hidden></div>
-  <div id="candidatos" class="candidatos"></div>
-  <div id="resultados"></div>
-  <div id="tooltip" class="tooltip" role="tooltip"></div>
-
-  <dialog id="modal-proyeccion" class="modal-proyeccion" aria-labelledby="titulo-proyeccion">
-    <div class="modal-cabecera">
-      <div>
-        <span class="modal-kicker">Análisis avanzado</span>
-        <h2 id="titulo-proyeccion">Proyección del partido</h2>
-      </div>
-      <button type="button" class="modal-cerrar" id="cerrar-proyeccion" aria-label="Cerrar proyección">×</button>
-    </div>
-    <div class="modal-tabs" role="tablist" aria-label="Apartado de proyección">
-      <button type="button" role="tab" class="modal-tab activo" data-vista="resultado" aria-selected="true">Resultado</button>
-      <button type="button" role="tab" class="modal-tab" data-vista="goles" aria-selected="false">Goles</button>
-      <button type="button" role="tab" class="modal-tab" data-vista="primera" aria-selected="false">1ª parte</button>
-      <button type="button" role="tab" class="modal-tab" data-vista="corners" aria-selected="false">Córners</button>
-      <button type="button" role="tab" class="modal-tab" data-vista="tarjetas" aria-selected="false">Tarjetas</button>
-      <button type="button" role="tab" class="modal-tab" data-vista="tiros" aria-selected="false">Tiros</button>
-      <button type="button" role="tab" class="modal-tab" data-vista="lineas" aria-selected="false">Líneas</button>
-    </div>
-    <div class="modal-controles">
-      <label id="control-linea-goles" hidden>Línea de goles
-        <select id="selector-proyeccion-goles">
-          <option value="1.5">Más de 1,5</option>
-          <option value="2.5" selected>Más de 2,5</option>
-          <option value="3.5">Más de 3,5</option>
-        </select>
+    <form class="buscador" id="formulario" role="search">
+      <label class="buscador-campo">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path></svg>
+        <input type="search" id="entrada-nombre" autocomplete="off" required aria-label="Buscar">
       </label>
-      <label id="control-linea-corners" hidden>Línea de córners
-        <select id="selector-proyeccion-corners">
-          <option value="8.5">Más de 8,5</option>
-          <option value="9.5" selected>Más de 9,5</option>
-          <option value="10.5">Más de 10,5</option>
-          <option value="11.5">Más de 11,5</option>
-        </select>
-      </label>
-    </div>
-    <div id="contenido-proyeccion"></div>
-  </dialog>
+      <button type="submit" class="boton-principal" id="boton-buscar">Analizar</button>
+    </form>
+    <div class="ejemplos" id="ejemplos"></div>
+
+    <div id="filtros" class="barra-filtros" hidden></div>
+    <div id="estado" class="estado" role="status" hidden></div>
+    <div id="candidatos" class="candidatos"></div>
+    <div id="resultados" class="resultados"></div>
+  </section>
 
   <footer class="pie">
-    Fuente: API pública de ESPN · tarjetas y goles por mitad salen de las incidencias con minuto ·
-    los amistosos y rondas menores pueden no incluir córners · ESPN no publica goles esperados (xG).
+    Datos de la API pública de ESPN. Tarjetas y goles por mitad salen de las incidencias con minuto;
+    amistosos y rondas menores pueden no traer córners. ESPN no publica goles esperados (xG).
+    Es una referencia estadística, no una recomendación de apuesta.
   </footer>
 </main>
+
+<div id="tooltip" class="tooltip" role="tooltip"></div>
 </body>
 </html>

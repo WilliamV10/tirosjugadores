@@ -88,31 +88,43 @@ const CONFIG = {
   modos: {
     tiros: {
       tipo: "player",
+      titulo: "Tiros de un jugador",
+      descripcion: "Tiros y tiros a puerta partido a partido, con su probabilidad de pasar cada línea.",
       placeholder: "Nombre del jugador, ej: Lamine Yamal",
       ejemplos: ["Lamine Yamal", "Haaland", "Vinícius Júnior"],
     },
     partidos: {
       tipo: "team",
+      titulo: "Un equipo",
+      descripcion: "Resultados, forma, goles por tramo y tarjetas de un club o una selección.",
       placeholder: "Equipo o selección, ej: Real Madrid, España",
       ejemplos: ["Real Madrid", "América", "España"],
     },
     corners: {
       tipo: "team",
+      titulo: "Córners de un equipo",
+      descripcion: "Los que saca y los que concede, partido a partido y frente a cada línea.",
       placeholder: "Equipo o selección, ej: Real Madrid, España",
       ejemplos: ["Barcelona", "Tigres", "Liverpool"],
     },
     comparar: {
       tipo: "duelo",
+      titulo: "Comparar dos equipos",
+      descripcion: "Cara a cara, proyección del partido e historial entre los dos.",
       placeholder: "Dos equipos separados por «vs», ej: América vs Tigres",
       ejemplos: ["América vs Tigres", "Real Madrid vs Barcelona", "Chivas vs Cruz Azul"],
     },
     hoy: {
       tipo: "agenda",
+      titulo: "Partidos",
+      descripcion: "La agenda de hoy y mañana. Busca oportunidades o abre el informe de cualquier partido.",
       placeholder: "",
       ejemplos: [],
     },
     rankings: {
       tipo: "ranking",
+      titulo: "Ligas",
+      descripcion: "Cómo es cada competición, quién es fuerte y los rankings por categoría.",
       placeholder: "",
       ejemplos: [],
     },

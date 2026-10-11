@@ -505,6 +505,7 @@ const Vistas = {
     mercado = "destaca", alCambiarMercado = () => {},
     linea = null, alCambiarLinea = () => {},
     soloProbables = true, alCambiarFiltro = () => {},
+    muestra = 10, alCambiarMuestra = () => {},
   } = {}) {
     const total = ligas.reduce((suma, liga) => suma + liga.partidos.length, 0);
     const pendientes = ligas.reduce((suma, liga) => suma + liga.partidos.filter((p) => p.estado === "pre").length, 0);
@@ -525,8 +526,8 @@ const Vistas = {
     const selectorMuestra = UI.el("select", { class: "agenda-filtro agenda-muestra", "aria-label": "Partidos usados al proyectar" }, [
       ...[5, 10, 15, 20].map((n) => UI.el("option", { value: n }, [`Muestra: últimos ${n}`])),
     ]);
-    selectorMuestra.value = UI.refs.selector().value;
-    selectorMuestra.addEventListener("change", () => { UI.refs.selector().value = selectorMuestra.value; });
+    selectorMuestra.value = String(muestra);
+    selectorMuestra.addEventListener("change", () => alCambiarMuestra(selectorMuestra.value));
     const selectorDia = UI.el("div", { class: "agenda-dias", role: "group", "aria-label": "Día de la agenda" },
       [[0, "Hoy"], [1, "Mañana"]].map(([valor, texto]) => {
         const boton = UI.el("button", {
@@ -726,7 +727,7 @@ const Vistas = {
       ? "El mercado con más probabilidad de cada partido, sin importar si se aparta de la media. Son los pronósticos más seguros, no los más informativos."
       : "Ordenado por cuánto se aparta cada mercado de la media de su competición: un 60 % en una liga que ya promedia el 60 % no es un hallazgo.";
 
-    const muestraActual = radar.muestra || Number(UI.refs.selector().value) || 10;
+    const muestraActual = radar.muestra || muestra;
     const ligaDelRadar = ligas.find((liga) => liga.id === radar.liga);
 
     // Qué significan las dos cifras de cada fila. Va plegado porque estorba en
@@ -839,19 +840,58 @@ const Vistas = {
      Vista 5 — comparativa cara a cara
      lado = { equipo, id, filas, filasTodas, perfil }
      ============================================================ */
-  comparacion(ladoA, ladoB, cruces = [], filtroSede = "todos") {
+  comparacion(ladoA, ladoB, cruces = [], filtroSede = "todos", {
+    pestana = "resumen", alCambiarPestana = () => {}, proyeccion = () => [],
+  } = {}) {
     const metricas = Logica.metricasComparadas(ladoA.perfil, ladoB.perfil);
     const ganadas = (cual) => metricas.filter((m) => m.gana === cual).length;
-
+    // Cuatro pestañas en vez de una pagina interminable y un modal encima:
+    // lo que se compara, lo que se espera, lo que ya paso entre ellos y los
+    // partidos de cada uno.
+    const pestanas = UI.pestanas([
+      ["resumen", "Resumen"],
+      ["proyeccion", "Proyección"],
+      ["historial", `Entre ellos · ${cruces.length}`],
+      ["partidos", "Partidos"],
+    ], pestana, alCambiarPestana, { etiqueta: "Apartado de la comparativa", clase: "pestanas-vista" });
+    const contenido = {
+      resumen: () => [
+        this.enfrentadas(ladoA, ladoB, metricas),
+        UI.tarjetaLecturas(Logica.lecturasComparacion(ladoA, ladoB, metricas, cruces)),
+        this.contextoComparacion(ladoA, ladoB),
+      ],
+      proyeccion: () => [proyeccion()],
+      historial: () => [this.historial(ladoA, cruces, filtroSede), this.comunes(ladoA, ladoB)],
+      partidos: () => [this.detallePorEquipo(ladoA, ladoB)],
+    };
     this.pintar(
       this.duelo(ladoA, ladoB, ganadas("a"), ganadas("b")),
-      this.enfrentadas(ladoA, ladoB, metricas),
-      UI.tarjetaLecturas(Logica.lecturasComparacion(ladoA, ladoB, metricas, cruces)),
-      this.comunes(ladoA, ladoB),
-      this.contextoComparacion(ladoA, ladoB),
-      this.historial(ladoA, cruces, filtroSede),
-      this.detallePorEquipo(ladoA, ladoB),
+      pestanas,
+      ...(contenido[pestana] || contenido.resumen)(),
     );
+  },
+
+  /** Proyeccion del duelo: apartados en una fila y, en goles y córners, la
+      linea elegida con un control segmentado en vez de un desplegable. */
+  proyeccion(ladoA, ladoB, opciones = {}) {
+    const vista = opciones.vista || "resultado";
+    const apartados = UI.pestanas([
+      ["resultado", "Resultado"], ["goles", "Goles"], ["primera", "1ª parte"], ["corners", "Córners"],
+      ["tarjetas", "Tarjetas"], ["tiros", "Tiros"], ["lineas", "Todas las líneas"],
+    ], vista, opciones.alCambiarVista || (() => {}), { etiqueta: "Mercado de la proyección", clase: "pestanas-sub" });
+    const lineas = {
+      goles: ["Línea de goles", [[1.5, "+1,5"], [2.5, "+2,5"], [3.5, "+3,5"]], opciones.lineaGoles, opciones.alCambiarLineaGoles],
+      corners: ["Línea de córners", [[8.5, "+8,5"], [9.5, "+9,5"], [10.5, "+10,5"], [11.5, "+11,5"]], opciones.lineaCorners, opciones.alCambiarLineaCorners],
+    }[vista];
+    const control = lineas ? UI.el("div", { class: "proyeccion-control" }, [
+      UI.el("span", { class: "filtro-etiqueta" }, [lineas[0]]),
+      UI.segmentado({ etiqueta: lineas[0], opciones: lineas[1], valor: lineas[2], alCambiar: lineas[3] || (() => {}) }),
+    ]) : null;
+    return UI.el("section", { class: "proyeccion" }, [
+      apartados,
+      ...(control ? [control] : []),
+      this.panelProyeccion(ladoA, ladoB, { ...opciones, vista }),
+    ]);
   },
 
   comunes(ladoA, ladoB) {
@@ -952,7 +992,7 @@ const Vistas = {
     selectorCategoria.addEventListener("change", cambiar);
     const cabecera = UI.el("section", { class: "agenda-encabezado ranking-encabezado" }, [
       UI.el("div", { class: "agenda-titulo-fila" }, [
-        UI.el("div", {}, [UI.el("h1", {}, ["Rankings por competición"]), UI.el("p", {}, ["Forma, producción ofensiva y mercados desde los JSON publicados."])]),
+        UI.el("div", {}, [UI.el("h1", {}, ["Ligas"]), UI.el("p", {}, ["Cómo es cada competición, quién es fuerte y los rankings por categoría."])]),
         UI.el("div", { class: "agenda-controles" }, [selectorLiga, selectorMuestra, selectorCategoria]),
       ]),
     ]);

@@ -2,102 +2,218 @@
 
 /* ============================================================
    App — controlador: estado y flujo
+
+   Cada modo es una pagina con su PROPIO estado: lo que se busco, los
+   filtros y el resultado. Antes todos compartian un formulario, y un
+   «Solo local» elegido para un equipo seguia activo —sin verse— en el
+   siguiente, en los córners y en la comparativa. Ahora:
+   - cambiar de modo no arrastra nada de otro modo;
+   - una busqueda nueva empieza con los filtros por defecto (salvo la
+     muestra, que es una preferencia y no una propiedad del resultado);
+   - los filtros solo aparecen cuando hay un resultado que filtrar.
    ============================================================ */
+
+/** Filtros por defecto de cada modo. */
+const FILTROS = {
+  tiros: { muestra: 10, competicion: "todos", metrica: "tiros", linea: 1.5 },
+  partidos: { muestra: 10, sede: "todos", competicion: "todos", linea: 2.5 },
+  corners: { muestra: 10, sede: "todos", competicion: "todos", linea: 9.5 },
+  comparar: { muestra: 10, sede: "todos", competicion: "todos" },
+  hoy: { muestra: 10 },
+  rankings: {},
+};
+
+const OPCIONES = {
+  muestra: [5, 10, 15, 20].map((n) => [n, String(n), `Últimos ${n} partidos`]),
+  sede: [["todos", "Todos"], ["local", "Local"], ["visita", "Visita"]],
+  sedeDuelo: [["todos", "Todos"], ["partido", "Como en el partido", "El primero en casa, el segundo fuera"], ["local", "Los dos en casa"], ["visita", "Los dos fuera"]],
+  metrica: [["tiros", "Tiros"], ["tirosPuerta", "A puerta"]],
+  lineas: {
+    tiros: [[0.5, "1+"], [1.5, "2+"], [2.5, "3+"], [3.5, "4+"]],
+    tirosPuerta: [[0.5, "1+"], [1.5, "2+"], [2.5, "3+"], [3.5, "4+"]],
+    partidos: [[1.5, "+1,5"], [2.5, "+2,5"], [3.5, "+3,5"]],
+    corners: [[8.5, "+8,5"], [9.5, "+9,5"], [10.5, "+10,5"], [11.5, "+11,5"]],
+  },
+};
+
+const MODOS = ["hoy", "comparar", "partidos", "corners", "tiros", "rankings"];
+
 const App = {
   estado: {
-    modo: null,             // "tiros" | "partidos" | "corners" | "comparar" | "hoy" | "rankings"
-    jugador: null,          // { candidato, id, filas }
-    equipo: null,           // { equipo, id, filas }
-    duelo: null,            // { a: lado, b: lado }
-    agenda: null,           // ligas y partidos del día visible
-    agendaDia: 0,           // 0 = hoy, 1 = mañana
-    agendas: {},            // agendas normalizadas por fecha; evita repetir peticiones
+    modo: null,
+    // Una entrada por modo: { consulta, filtros, datos, mensaje }
+    paginas: Object.fromEntries(MODOS.map((modo) => [modo, {
+      consulta: "", filtros: { ...FILTROS[modo] }, datos: null, mensaje: null,
+    }])),
+    agenda: null,
+    agendaDia: 0,            // 0 = hoy, 1 = mañana
+    agendas: {},             // agendas normalizadas por fecha; evita repetir peticiones
     agendaLiga: "todas",
-    radar: {},              // resultados por fecha, calculados desde JSON local
-    modelo: null,           // ratings de ataque y defensa (datos/modelo.json)
-    radarMercado: "destaca", // pestaña de mercado abierta en el radar
-    radarLinea: null,       // línea elegida dentro de esa pestaña
-    radarSolo50: true,      // enseñar solo lo que tiene más del 50 % de pasar
+    radar: {},               // resultados por fecha, calculados desde JSON local
+    modelo: null,            // ratings de ataque y defensa (datos/modelo.json)
+    radarMercado: "destaca",
+    radarLinea: null,
+    radarSolo50: true,
     rankings: null,
+    // Comparativa: pestaña y apartado de la proyeccion
+    vistaComparar: "resumen",
     vistaProyeccion: "resultado",
-    mercadoLineas: "goles",   // mercado abierto en el explorador de líneas
-    calibracionFamilia: null, // mercado abierto en el gráfico de calibración
+    lineaGoles: 2.5,
+    lineaCorners: 9.5,
+    mercadoLineas: "goles",
+  },
+
+  get pagina() {
+    return this.estado.paginas[this.estado.modo];
   },
 
   init() {
-    // Los ratings pesan ~140 kB y los necesita cualquier proyeccion: se piden
+    // Los ratings pesan ~180 kB y los necesita cualquier proyeccion: se piden
     // al arrancar para que ni el radar ni el comparador tengan que esperarlos.
     Promise.all([FuenteLocal.indice(), FuenteLocal.modelo()]).then(([indice, modelo]) => {
       this.estado.modelo = modelo;
       UI.mostrarFuente(indice, modelo);
+      UI.mostrarCifrasPortada(indice, modelo);
     });
-    for (const boton of UI.refs.modos().querySelectorAll(".modo")) {
-      boton.addEventListener("click", () => this.seleccionarModo(boton.dataset.modo));
+    for (const boton of document.querySelectorAll("[data-modo]")) {
+      boton.addEventListener("click", () => this.irA(boton.dataset.modo));
     }
+    document.getElementById("ir-inicio").addEventListener("click", (evento) => {
+      evento.preventDefault();
+      this.irA(null);
+    });
     UI.refs.formulario().addEventListener("submit", (evento) => {
       evento.preventDefault();
       this.buscar(UI.refs.entrada().value.trim());
     });
-    // Los filtros trabajan exclusivamente sobre los datos ya cargados.
-    // Cambiarlos nunca debe provocar una nueva peticion a ESPN.
-    UI.refs.selector().addEventListener("change", () => this.render());
-    UI.refs.selectorSede().addEventListener("change", () => this.render());
-    UI.refs.selectorCompeticion().addEventListener("change", () => this.render());
-    UI.refs.selectorLinea().addEventListener("change", () => this.render());
-    UI.refs.selectorMetricaTiros().addEventListener("change", () => {
-      UI.configurarLineas("tiros");
-      this.render();
-    });
-    UI.refs.botonProyeccion().addEventListener("click", () => {
-      if (!this.estado.duelo) return;
-      this.actualizarTabsProyeccion();
-      this.renderProyeccion();
-      UI.refs.modalProyeccion().showModal();
-    });
-    UI.refs.cerrarProyeccion().addEventListener("click", () => UI.refs.modalProyeccion().close());
-    for (const select of [UI.refs.selectorProyeccionGoles(), UI.refs.selectorProyeccionCorners()]) {
-      select.addEventListener("change", () => this.renderProyeccion());
-    }
-    for (const tab of UI.refs.tabsProyeccion()) {
-      tab.addEventListener("click", () => {
-        this.estado.vistaProyeccion = tab.dataset.vista;
-        this.actualizarTabsProyeccion();
-        this.renderProyeccion();
-      });
-    }
-    UI.refs.modalProyeccion().addEventListener("click", (evento) => {
-      if (evento.target === UI.refs.modalProyeccion()) UI.refs.modalProyeccion().close();
-    });
+    // Cada modo tiene su direccion (#comparar, #hoy…): el boton Atras del
+    // navegador y los enlaces compartidos funcionan.
+    window.addEventListener("hashchange", () => this.seleccionarModo(this.modoDeLaUrl()));
+    this.seleccionarModo(this.modoDeLaUrl());
+  },
+
+  modoDeLaUrl() {
+    const modo = location.hash.replace("#", "");
+    return MODOS.includes(modo) ? modo : null;
+  },
+
+  irA(modo) {
+    const destino = modo ? `#${modo}` : location.pathname + location.search;
+    if (modo ? location.hash !== destino : location.hash) history.pushState(null, "", destino);
+    this.seleccionarModo(modo);
   },
 
   seleccionarModo(modo) {
-    if (this.estado.modo === modo) return;
+    if (this.estado.modo === modo && modo !== null) return;
     this.estado.modo = modo;
     UI.activarModo(modo);
-    UI.refs.botonProyeccion().disabled = modo !== "comparar" || !this.estado.duelo;
+    UI.limpiar();
+    UI.ocultarFiltros();
+    UI.mostrarEstado("");
+    window.scrollTo({ top: 0 });
+    if (!modo) return;
+    const pagina = this.pagina;
+    UI.refs.entrada().value = pagina.consulta;
     UI.renderEjemplos(modo, (texto) => {
       UI.refs.entrada().value = texto;
       this.buscar(texto);
     });
-    UI.mostrarEstado("");
-    UI.limpiar();
-    if (modo === "hoy") this.cargarPartidosHoy();
+    if (pagina.mensaje) UI.mostrarEstado(pagina.mensaje.texto, pagina.mensaje);
+    if (modo === "hoy") this.cargarAgenda(this.estado.agendaDia);
     else if (modo === "rankings") this.cargarRankings();
-    else this.render(); // si ya hay datos en cache para este modo, se pintan directamente
+    else this.render();
   },
+
+  /** Mensaje de estado de un modo. Solo se pinta si ese modo sigue abierto:
+      una busqueda lenta no escribe encima de otra pantalla. */
+  avisar(modo, texto, opciones = {}) {
+    this.estado.paginas[modo].mensaje = texto ? { texto, ...opciones } : null;
+    if (this.estado.modo === modo) UI.mostrarEstado(texto, opciones);
+  },
+
+  /* ---------- Filtros ---------- */
+
+  /** Lo que se puede filtrar de un resultado. Las competiciones salen de los
+      partidos ya cargados: nunca se ofrece una que no tenga partidos. */
+  definicionesFiltros(modo, datos) {
+    if (!datos) return null;
+    const filas = modo === "tiros" ? datos.filas
+      : modo === "comparar" ? (() => {
+        const enB = new Set(datos.b.filas.map((fila) => fila.competicion));
+        return datos.a.filas.filter((fila) => enB.has(fila.competicion));
+      })()
+        : datos.filas;
+    const competiciones = [...new Set(filas.map((f) => f.competicion).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, "es"));
+    const competicion = {
+      clave: "competicion", etiqueta: "Competición", tipo: "select",
+      opciones: [["todos", "Todas"], ...competiciones.map((c) => [c, c])],
+    };
+    const muestra = { clave: "muestra", etiqueta: "Partidos", opciones: OPCIONES.muestra };
+    if (modo === "tiros") {
+      const metrica = this.pagina.filtros.metrica;
+      return [muestra,
+        { clave: "metrica", etiqueta: "Mercado", opciones: OPCIONES.metrica },
+        { clave: "linea", etiqueta: metrica === "tirosPuerta" ? "A puerta" : "Tiros", opciones: OPCIONES.lineas[metrica] },
+        competicion];
+    }
+    if (modo === "comparar") {
+      return [muestra, { clave: "sede", etiqueta: "Sede", opciones: OPCIONES.sedeDuelo }, competicion];
+    }
+    return [muestra,
+      { clave: "sede", etiqueta: "Sede", opciones: OPCIONES.sede },
+      { clave: "linea", etiqueta: "Línea", opciones: OPCIONES.lineas[modo] },
+      competicion];
+  },
+
+  cambiarFiltros(cambios) {
+    const filtros = this.pagina.filtros;
+    Object.assign(filtros, cambios);
+    // Cada mercado de tiros tiene su propia linea por defecto
+    if ("metrica" in cambios && !("linea" in cambios)) filtros.linea = filtros.metrica === "tirosPuerta" ? 0.5 : 1.5;
+    for (const clave of ["muestra", "linea"]) if (clave in cambios) filtros[clave] = Number(filtros[clave]);
+    this.render();
+  },
+
+  filtrarPorSede(filas, lado = null) {
+    const filtro = this.pagina.filtros.sede || "todos";
+    if (filtro === "local") return filas.filter((fila) => fila.enCasa);
+    if (filtro === "visita") return filas.filter((fila) => !fila.enCasa);
+    if (filtro === "partido" && lado === "a") return filas.filter((fila) => fila.enCasa);
+    if (filtro === "partido" && lado === "b") return filas.filter((fila) => !fila.enCasa);
+    return filas;
+  },
+
+  filtrarCompeticion(filas) {
+    const competicion = this.pagina.filtros.competicion || "todos";
+    return competicion === "todos" ? filas : filas.filter((fila) => fila.competicion === competicion);
+  },
+
+  filtrar(filas, { sede = true, lado = null } = {}) {
+    const porCompeticion = this.filtrarCompeticion(filas);
+    return sede ? this.filtrarPorSede(porCompeticion, lado) : porCompeticion;
+  },
+
+  /* ---------- Ligas ---------- */
 
   async cargarRankings(slug = null, limite = 10, categoria = null) {
     const indice = await FuenteLocal.indice();
     if (!indice) {
-      UI.mostrarEstado("No se encontró el índice JSON publicado.", { error: true });
+      this.avisar("rankings", "No se encontró el índice JSON publicado.", { error: true });
       return;
     }
     const competiciones = Object.entries(indice.competiciones || {})
       .map(([clave, dato]) => ({ slug: clave, nombre: dato.nombre || clave }))
       .sort((a, b) => a.nombre.localeCompare(b.nombre, "es"));
-    const elegido = slug || this.estado.rankings?.slug || (competiciones.some((c) => c.slug === "mex.1") ? "mex.1" : competiciones[0]?.slug);
-    const categoriaElegida = categoria || this.estado.rankings?.categoria || "forma";
-    this.estado.rankings = { competiciones, slug: elegido, limite, categoria: categoriaElegida, filas: [], cargando: true };
+    const anterior = this.estado.rankings;
+    const elegido = slug || anterior?.slug || (competiciones.some((c) => c.slug === "mex.1") ? "mex.1" : competiciones[0]?.slug);
+    const categoriaElegida = categoria || anterior?.categoria || "forma";
+    // Volver a la pestaña no recalcula: lo ya calculado se pinta tal cual
+    if (!slug && !categoria && anterior && !anterior.cargando && anterior.slug === elegido && anterior.limite === limite) {
+      this.render();
+      return;
+    }
+    this.estado.rankings = { ...(anterior || {}), competiciones, slug: elegido, limite, categoria: categoriaElegida, filas: [], cargando: true };
     this.render();
     const [datos, modelo] = await Promise.all([
       FuenteLocal.datosCompeticion(elegido),
@@ -128,6 +244,8 @@ const App = {
     this.render();
   },
 
+  /* ---------- Agenda y radar ---------- */
+
   async generarRadar(ligaId = "todas") {
     const fecha = this.fechaLocalYmd(this.estado.agendaDia);
     const ligas = (this.estado.agenda || []).filter((liga) => ligaId === "todas" || liga.id === ligaId);
@@ -135,7 +253,7 @@ const App = {
     // resultados de la competición analizada anteriormente.
     this.estado.radar[fecha] = { cargando: true, resultados: {} };
     this.render();
-    const muestra = Number(UI.refs.selector().value) || 10;
+    const muestra = this.estado.paginas.hoy.filtros.muestra;
     const modelo = this.estado.modelo || await FuenteLocal.modelo();
     this.estado.modelo = modelo;
     const resultados = {};
@@ -187,55 +305,33 @@ const App = {
     return [fecha.getFullYear(), String(fecha.getMonth() + 1).padStart(2, "0"), String(fecha.getDate()).padStart(2, "0")].join("");
   },
 
-  async cargarPartidosHoy() {
-    return this.cargarAgenda(0);
-  },
-
   async cargarAgenda(dia = 0) {
     const etiqueta = dia === 1 ? "mañana" : "hoy";
     const fecha = this.fechaLocalYmd(dia);
     this.estado.agendaDia = dia;
     if (this.estado.agendas[fecha]) {
       this.estado.agenda = this.estado.agendas[fecha];
-      UI.mostrarEstado("");
       this.render();
-      this.subirAAgenda();
       return;
     }
     UI.limpiar();
     UI.mostrarEsqueleto();
-    UI.mostrarEstado(`Consultando los partidos de ${etiqueta}…`, { cargando: true });
+    this.avisar("hoy", `Consultando los partidos de ${etiqueta}…`, { cargando: true });
     try {
-      const { resultado: ligas, peticiones, fallos } = await this.midiendo(() => Datos.partidosDelDia(fecha));
+      const { resultado: ligas, fallos } = await this.midiendo(() => Datos.partidosDelDia(fecha));
       if (!ligas) {
-        this.avisarVacio(fallos, `ESPN no devolvió la agenda de ${etiqueta}.`);
+        this.avisarVacio("hoy", fallos, `ESPN no devolvió la agenda de ${etiqueta}.`);
         return;
       }
       this.estado.agendas[fecha] = ligas;
       this.estado.agenda = ligas;
       const total = ligas.reduce((suma, liga) => suma + liga.partidos.length, 0);
-      if (!total) {
-        UI.mostrarEstado(`No hay partidos de fútbol publicados para ${etiqueta}.`);
-        this.render();
-        this.subirAAgenda();
-        return;
-      }
-      this.anunciarCoste(total, peticiones);
+      this.avisar("hoy", total ? "" : `No hay partidos de fútbol publicados para ${etiqueta}.`);
       this.render();
-      this.subirAAgenda();
     } catch (error) {
-      UI.limpiar();
-      UI.mostrarEstado(`Error al cargar la agenda: ${error.message}`, { error: true });
+      if (this.estado.modo === "hoy") UI.limpiar();
+      this.avisar("hoy", `Error al cargar la agenda: ${error.message}`, { error: true });
     }
-  },
-
-  subirAAgenda() {
-    // Al sustituir contenido, algunos navegadores móviles conservan el anclaje inferior.
-    requestAnimationFrame(() => requestAnimationFrame(() => {
-      const resultados = UI.refs.resultados();
-      const destino = resultados.getBoundingClientRect().top + window.scrollY - 76;
-      window.scrollTo({ top: Math.max(0, destino), behavior: "auto" });
-    }));
   },
 
   async analizarPartidoHoy(partido, liga) {
@@ -247,12 +343,15 @@ const App = {
       subtitle: liga.nombre,
       image: { default: equipo.logo },
     });
-    this.seleccionarModo("comparar");
-    UI.refs.selectorSede().value = "partido";
-    UI.refs.entrada().value = `${partido.local.displayName} vs ${partido.visitante.displayName}`;
+    const pagina = this.estado.paginas.comparar;
+    pagina.consulta = `${partido.local.displayName} vs ${partido.visitante.displayName}`;
+    // El partido de hoy fija la sede: el local en casa y el visitante fuera
+    pagina.filtros = { ...FILTROS.comparar, muestra: pagina.filtros.muestra, sede: "partido" };
+    pagina.datos = null;
+    this.estado.vistaComparar = "proyeccion";
+    this.irA("comparar");
     UI.refs.boton().disabled = true;
-    UI.refs.botonProyeccion().disabled = true;
-    UI.mostrarEstado("Identificando los equipos y cargando su forma reciente…", { cargando: true });
+    this.avisar("comparar", "Identificando los equipos y cargando su forma reciente…", { cargando: true });
     try {
       // La agenda indica la competición del partido, pero no siempre la liga
       // habitual del club (p. ej. Leagues Cup). La búsqueda aporta esa liga
@@ -268,11 +367,13 @@ const App = {
       const [local, visitante] = await Promise.all([resolver(partido.local), resolver(partido.visitante)]);
       await this.compararEquipos(local, visitante, { ligaSlug: liga.slug });
     } catch (error) {
-      UI.mostrarEstado(`No se pudo analizar el partido: ${error.message}`, { error: true });
+      this.avisar("comparar", `No se pudo analizar el partido: ${error.message}`, { error: true });
     } finally {
       UI.refs.boton().disabled = false;
     }
   },
+
+  /* ---------- Busqueda ---------- */
 
   /** Ejecuta una tarea contando lo que costó: peticiones hechas y fallos de red. */
   async midiendo(tarea) {
@@ -288,22 +389,24 @@ const App = {
 
   /** Un resultado vacío puede ser "no hay datos" o "no se pudo conectar":
       hay que decir cuál de los dos, porque el remedio es distinto. */
-  avisarVacio(fallos, mensajeSinDatos) {
-    UI.limpiar();
-    if (fallos > 0) {
-      UI.mostrarEstado(
-        "No se pudo conectar con ESPN (puede estar limitando las peticiones). Inténtalo de nuevo en unos minutos.",
-        { error: true },
-      );
-    } else {
-      UI.mostrarEstado(mensajeSinDatos, { error: true });
-    }
+  avisarVacio(modo, fallos, mensajeSinDatos) {
+    if (this.estado.modo === modo) UI.limpiar();
+    this.avisar(modo, fallos > 0
+      ? "No se pudo conectar con ESPN (puede estar limitando las peticiones). Inténtalo de nuevo en unos minutos."
+      : mensajeSinDatos, { error: true });
   },
 
   buscar(texto) {
-    if (!texto) return;
-    if (this.estado.modo === "comparar") return this.compararDesdeTexto(texto);
-    return this.buscarComo(texto, CONFIG.modos[this.estado.modo].tipo);
+    if (!texto || !this.estado.modo) return;
+    const modo = this.estado.modo;
+    const pagina = this.pagina;
+    pagina.consulta = texto;
+    // Una búsqueda nueva empieza limpia: los filtros eran del resultado anterior
+    pagina.filtros = { ...FILTROS[modo], muestra: pagina.filtros.muestra };
+    if (modo === "comparar") this.estado.vistaComparar = "resumen";
+    UI.ocultarFiltros();
+    if (modo === "comparar") return this.compararDesdeTexto(texto);
+    return this.buscarComo(texto, CONFIG.modos[modo].tipo);
   },
 
   /** Busca, traduce el nombre si hace falta ("españa" -> "spain") y prioriza:
@@ -318,24 +421,25 @@ const App = {
   },
 
   async buscarComo(nombre, tipo) {
+    const modo = this.estado.modo;
     UI.limpiar();
     UI.refs.boton().disabled = true;
-    UI.mostrarEstado(`Buscando "${nombre}"…`, { cargando: true });
+    this.avisar(modo, `Buscando "${nombre}"…`, { cargando: true });
     try {
       const candidatos = await this.candidatosDe(nombre, tipo);
       if (!candidatos.length) {
         const que = tipo === "player" ? "jugador" : "equipo";
-        UI.mostrarEstado(`No se encontró ningún ${que} con el nombre "${nombre}".`, { error: true });
+        this.avisar(modo, `No se encontró ningún ${que} con el nombre "${nombre}".`, { error: true });
         return;
       }
       if (candidatos.length === 1) {
-        await this.elegir(candidatos[0]);
+        await this.elegir(candidatos[0], modo);
         return;
       }
-      UI.mostrarEstado("Se encontraron varios resultados — elige uno:");
-      UI.renderCandidatos(candidatos, tipo, (candidato) => this.elegir(candidato));
+      this.avisar(modo, "Hay varios resultados: elige uno.");
+      if (this.estado.modo === modo) UI.renderCandidatos(candidatos, tipo, (candidato) => this.elegir(candidato, modo));
     } catch (error) {
-      UI.mostrarEstado(`Error al buscar: ${error.message}`, { error: true });
+      this.avisar(modo, `Error al buscar: ${error.message}`, { error: true });
     } finally {
       UI.refs.boton().disabled = false;
     }
@@ -344,7 +448,7 @@ const App = {
   /** Muestra la lista de candidatos y resuelve con el que elija el usuario. */
   elegirEntre(candidatos, etiqueta) {
     if (candidatos.length === 1) return Promise.resolve(candidatos[0]);
-    UI.mostrarEstado(`Varios resultados para "${etiqueta}" — elige uno:`);
+    this.avisar("comparar", `Varios resultados para "${etiqueta}": elige uno.`);
     return new Promise((resolver) => {
       UI.renderCandidatos(candidatos, "team", (candidato) => {
         UI.refs.candidatos().replaceChildren();
@@ -353,8 +457,8 @@ const App = {
     });
   },
 
-  elegir(candidato) {
-    return this.estado.modo === "tiros" ? this.elegirJugador(candidato) : this.elegirEquipo(candidato);
+  elegir(candidato, modo = this.estado.modo) {
+    return modo === "tiros" ? this.elegirJugador(candidato) : this.elegirEquipo(candidato, modo);
   },
 
   /* ---------- Jugador ---------- */
@@ -362,29 +466,24 @@ const App = {
   async elegirJugador(candidato) {
     const id = Logica.idDesdeUid(candidato.uid, "a");
     if (!id) {
-      UI.mostrarEstado("No se pudo obtener el id de este jugador.", { error: true });
+      this.avisar("tiros", "No se pudo obtener el id de este jugador.", { error: true });
       return;
     }
-    UI.limpiar();
-    UI.mostrarEsqueleto();
-    UI.mostrarEstado(`Descargando partidos de ${candidato.displayName}…`, { cargando: true });
+    if (this.estado.modo === "tiros") { UI.limpiar(); UI.mostrarEsqueleto(); }
+    this.avisar("tiros", `Descargando partidos de ${candidato.displayName}…`, { cargando: true });
     try {
       const jugador = { id, nombre: candidato.displayName, idEquipo: null };
-      const { resultado: filas, peticiones, fallos } = await this.midiendo(() => DatosJugadores.partidos(jugador));
-      if (!filas) {
-        this.avisarVacio(fallos, "ESPN no tiene partidos registrados para este jugador.");
+      const { resultado: filas, fallos } = await this.midiendo(() => DatosJugadores.partidos(jugador));
+      if (!filas?.length) {
+        this.avisarVacio("tiros", fallos, "ESPN no tiene estadísticas de partidos para este jugador.");
         return;
       }
-      if (!filas.length) {
-        this.avisarVacio(fallos, "ESPN no tiene estadísticas de partidos para este jugador.");
-        return;
-      }
-      this.estado.jugador = { candidato, id, filas };
-      this.anunciarCoste(filas.length, peticiones, "espn");
-      this.render();
+      this.estado.paginas.tiros.datos = { candidato, id, filas };
+      this.avisar("tiros", "");
+      if (this.estado.modo === "tiros") this.render();
     } catch (error) {
-      UI.limpiar();
-      UI.mostrarEstado(`Error al descargar los partidos: ${error.message}`, { error: true });
+      if (this.estado.modo === "tiros") UI.limpiar();
+      this.avisar("tiros", `Error al descargar los partidos: ${error.message}`, { error: true });
     }
   },
 
@@ -399,69 +498,32 @@ const App = {
     return { equipo: candidato, id, ligas };
   },
 
-  /** Partidos que hay que traer como mínimo: los que se van a mostrar. */
-  minimoPedido() {
-    return Number(UI.refs.selector().value) || 10;
-  },
-
-  /** Se precarga una sola vez un conjunto amplio. Así los filtros posteriores
-      son instantáneos y no dependen de la red. */
-  minimoDescarga() {
-    return CONFIG.ventana.precargaEquipos;
-  },
-
-  filtroSedeActivo() {
-    return UI.refs.selectorSede()?.value || "todos";
-  },
-
-  filtrarPorSede(filas, lado = null) {
-    const filtro = this.filtroSedeActivo();
-    if (filtro === "local") return filas.filter((fila) => fila.enCasa);
-    if (filtro === "visita") return filas.filter((fila) => !fila.enCasa);
-    if (filtro === "partido" && lado === "a") return filas.filter((fila) => fila.enCasa);
-    if (filtro === "partido" && lado === "b") return filas.filter((fila) => !fila.enCasa);
-    return filas;
-  },
-
-  filtrarCompeticion(filas) {
-    const competicion = UI.refs.selectorCompeticion().value;
-    return competicion === "todos" ? filas : filas.filter((fila) => fila.competicion === competicion);
-  },
-
-  filtrar(filas, { sede = true, lado = null } = {}) {
-    const porCompeticion = this.filtrarCompeticion(filas);
-    return sede ? this.filtrarPorSede(porCompeticion, lado) : porCompeticion;
-  },
-
-  async elegirEquipo(candidato) {
+  async elegirEquipo(candidato, modo) {
     const lado = this.ladoDeEquipo(candidato);
     if (!lado) {
-      UI.mostrarEstado("No se pudo obtener el id de este equipo.", { error: true });
+      this.avisar(modo, "No se pudo obtener el id de este equipo.", { error: true });
       return;
     }
-    UI.limpiar();
-    UI.mostrarEsqueleto();
+    if (this.estado.modo === modo) { UI.limpiar(); UI.mostrarEsqueleto(); }
     try {
-      const { resultado, peticiones, fallos } = await this.midiendo(() =>
+      const { resultado, fallos } = await this.midiendo(() =>
         Datos.partidosDeEquipos([lado], {
-          minimo: this.minimoDescarga(),
-          alAvanzar: (tramo) => UI.mostrarEstado(
+          minimo: CONFIG.ventana.precargaEquipos,
+          alAvanzar: (tramo) => this.avisar(modo,
             `Descargando partidos de ${candidato.displayName}… (${tramo === 1 ? "últimos meses" : `ampliando a ${tramo * CONFIG.ventana.meses} meses`})`,
-            { cargando: true },
-          ),
-        })
-      );
+            { cargando: true }),
+        }));
       const [filas] = resultado.listas;
       if (!filas.length) {
-        this.avisarVacio(fallos, "ESPN no tiene partidos recientes para este equipo.");
+        this.avisarVacio(modo, fallos, "ESPN no tiene partidos recientes para este equipo.");
         return;
       }
-      this.estado.equipo = { ...lado, filas, tramosUsados: resultado.tramosUsados };
-      this.anunciarCoste(filas.length, peticiones);
-      this.render();
+      this.estado.paginas[modo].datos = { ...lado, filas };
+      this.avisar(modo, "");
+      if (this.estado.modo === modo) this.render();
     } catch (error) {
-      UI.limpiar();
-      UI.mostrarEstado(`Error al descargar los partidos: ${error.message}`, { error: true });
+      if (this.estado.modo === modo) UI.limpiar();
+      this.avisar(modo, `Error al descargar los partidos: ${error.message}`, { error: true });
     }
   },
 
@@ -470,22 +532,21 @@ const App = {
   async compararDesdeTexto(texto) {
     const partes = Logica.partirDuelo(texto);
     if (!partes) {
-      UI.mostrarEstado('Escribe los dos equipos separados por «vs», por ejemplo: "América vs Tigres".', { error: true });
+      this.avisar("comparar", 'Escribe los dos equipos separados por «vs», por ejemplo: "América vs Tigres".', { error: true });
       return;
     }
     const [nombreA, nombreB] = partes;
-    UI.refs.botonProyeccion().disabled = true;
     UI.limpiar();
     UI.refs.boton().disabled = true;
     try {
-      UI.mostrarEstado(`Buscando "${nombreA}" y "${nombreB}"…`, { cargando: true });
+      this.avisar("comparar", `Buscando "${nombreA}" y "${nombreB}"…`, { cargando: true });
       const [candidatosA, candidatosB] = await Promise.all([
         this.candidatosDe(nombreA, "team"),
         this.candidatosDe(nombreB, "team"),
       ]);
       const sinResultados = !candidatosA.length ? nombreA : !candidatosB.length ? nombreB : null;
       if (sinResultados) {
-        UI.mostrarEstado(`No se encontró ningún equipo con el nombre "${sinResultados}".`, { error: true });
+        this.avisar("comparar", `No se encontró ningún equipo con el nombre "${sinResultados}".`, { error: true });
         return;
       }
       // Si hay ambigüedad se elige primero un equipo y luego el otro
@@ -493,7 +554,7 @@ const App = {
       const equipoB = await this.elegirEntre(candidatosB, nombreB);
       await this.compararEquipos(equipoA, equipoB);
     } catch (error) {
-      UI.mostrarEstado(`Error al comparar: ${error.message}`, { error: true });
+      this.avisar("comparar", `Error al comparar: ${error.message}`, { error: true });
     } finally {
       UI.refs.boton().disabled = false;
     }
@@ -504,20 +565,14 @@ const App = {
     const ladoA = this.ladoDeEquipo(equipoA, { conAmistosos: false });
     const ladoB = this.ladoDeEquipo(equipoB, { conAmistosos: false });
     if (!ladoA || !ladoB) {
-      UI.mostrarEstado("No se pudo obtener el id de uno de los equipos.", { error: true });
+      this.avisar("comparar", "No se pudo obtener el id de uno de los equipos.", { error: true });
       return;
     }
-
-    UI.mostrarEsqueleto();
-    const { resultado, peticiones, fallos } = await this.midiendo(async () => {
+    if (this.estado.modo === "comparar") UI.mostrarEsqueleto();
+    this.avisar("comparar", `Comparando ${equipoA.displayName} y ${equipoB.displayName}…`, { cargando: true });
+    const { resultado, fallos } = await this.midiendo(async () => {
       const [recientes, cruces] = await Promise.all([
-        Datos.partidosDeEquipos([ladoA, ladoB], {
-          minimo: this.minimoDescarga(),
-          alAvanzar: (tramo) => UI.mostrarEstado(
-            `Comparando ${equipoA.displayName} y ${equipoB.displayName}… (forma reciente)`,
-            { cargando: true },
-          ),
-        }),
+        Datos.partidosDeEquipos([ladoA, ladoB], { minimo: CONFIG.ventana.precargaEquipos }),
         Datos.enfrentamientosHistoricos(ladoA, ladoB, { temporadas: 6 }),
       ]);
       return { recientes, cruces };
@@ -525,55 +580,37 @@ const App = {
     const [filasA, filasB] = resultado.recientes.listas;
     if (!filasA.length || !filasB.length) {
       const vacio = !filasA.length ? equipoA.displayName : equipoB.displayName;
-      this.avisarVacio(fallos, `ESPN no tiene partidos recientes de ${vacio}.`);
+      this.avisarVacio("comparar", fallos, `ESPN no tiene partidos recientes de ${vacio}.`);
       return;
     }
-
-      this.estado.duelo = {
+    this.estado.paginas.comparar.datos = {
       a: { ...ladoA, filas: filasA },
       b: { ...ladoB, filas: filasB },
       // La competicion fija la linea base de goles y la ventaja de campo
       ligaSlug: ligaSlug || equipoA.defaultLeagueSlug || null,
       cruces: resultado.cruces,
-      tramosUsados: resultado.recientes.tramosUsados,
     };
-    UI.refs.botonProyeccion().disabled = false;
-    this.anunciarCoste(filasA.length + filasB.length, peticiones, resultado.recientes.origen);
-    this.render();
-  },
-
-  /** Deja claro lo que costó: peticiones reales y cuántas se ahorraron. */
-  anunciarCoste(partidos, peticiones, origen = null) {
-    if (origen === "json") {
-      UI.mostrarEstado(`${partidos} partidos servidos desde JSON publicado, sin pedir nada a ESPN.`);
-    } else if (!peticiones) {
-      UI.mostrarEstado(`${partidos} partidos servidos desde caché de sesión, sin pedir nada a ESPN.`);
-    } else {
-      UI.mostrarEstado(`${partidos} partidos con ${peticiones} ${peticiones === 1 ? "petición" : "peticiones"} a ESPN.`);
-    }
+    this.avisar("comparar", "");
+    if (this.estado.modo === "comparar") this.render();
   },
 
   /* ---------- Render ---------- */
 
-  renderProyeccion() {
-    const { duelo } = this.estado;
-    if (!duelo) return;
-    const cuantos = Number(UI.refs.selector().value);
+  /** La proyeccion del duelo, con sus propios apartados y lineas. */
+  panelProyeccion(duelo) {
+    const cuantos = this.pagina.filtros.muestra;
     const lado = (datos, letra) => {
       const filas = this.filtrar(datos.filas, { lado: letra }).slice(0, cuantos);
       return { ...datos, filas, perfil: Logica.perfil(filas) };
     };
-    const soloCompeticion = (filas) => this.filtrarCompeticion(filas);
-    const localesA = soloCompeticion(duelo.a.filas).filter((fila) => fila.enCasa).slice(0, cuantos);
-    const visitasB = soloCompeticion(duelo.b.filas).filter((fila) => !fila.enCasa).slice(0, cuantos);
-    const cruces = soloCompeticion(duelo.cruces || []);
+    const localesA = this.filtrarCompeticion(duelo.a.filas).filter((fila) => fila.enCasa).slice(0, cuantos);
+    const visitasB = this.filtrarCompeticion(duelo.b.filas).filter((fila) => !fila.enCasa).slice(0, cuantos);
+    const cruces = this.filtrarCompeticion(duelo.cruces || []);
     const crucesMismaSede = cruces.filter((fila) => fila.enCasa);
     const contexto = this.contextoModelo(this.estado.modelo, duelo.ligaSlug, duelo.a.id, duelo.b.id);
-    contexto.nombreLocal = duelo.a.equipo.displayName;
-    contexto.nombreVisitante = duelo.b.equipo.displayName;
-    const panel = Vistas.panelProyeccion(lado(duelo.a, "a"), lado(duelo.b, "b"), {
-      lineaGoles: Number(UI.refs.selectorProyeccionGoles().value),
-      lineaCorners: Number(UI.refs.selectorProyeccionCorners().value),
+    return Vistas.proyeccion(lado(duelo.a, "a"), lado(duelo.b, "b"), {
+      lineaGoles: this.estado.lineaGoles,
+      lineaCorners: this.estado.lineaCorners,
       vista: this.estado.vistaProyeccion,
       filasResultadoA: localesA,
       filasResultadoB: visitasB,
@@ -581,45 +618,40 @@ const App = {
       ...contexto,
       calibracion: this.estado.modelo?.calibracion || null,
       mercadoLineas: this.estado.mercadoLineas,
-      alCambiarMercadoLineas: (clave) => { this.estado.mercadoLineas = clave; this.renderProyeccion(); },
+      alCambiarMercadoLineas: (clave) => { this.estado.mercadoLineas = clave; this.render(); },
+      alCambiarVista: (vista) => { this.estado.vistaProyeccion = vista; this.render(); },
+      alCambiarLineaGoles: (linea) => { this.estado.lineaGoles = Number(linea); this.render(); },
+      alCambiarLineaCorners: (linea) => { this.estado.lineaCorners = Number(linea); this.render(); },
     });
-    UI.refs.contenidoProyeccion().replaceChildren(panel);
-  },
-
-  actualizarTabsProyeccion() {
-    const vista = this.estado.vistaProyeccion;
-    for (const tab of UI.refs.tabsProyeccion()) {
-      const activo = tab.dataset.vista === vista;
-      tab.classList.toggle("activo", activo);
-      tab.setAttribute("aria-selected", String(activo));
-    }
-    UI.refs.controlLineaGoles().hidden = vista !== "goles";
-    UI.refs.controlLineaCorners().hidden = vista !== "corners";
   },
 
   render() {
-    const { modo, jugador, equipo, duelo } = this.estado;
-    const cuantos = Number(UI.refs.selector().value);
+    const { modo } = this.estado;
+    if (!modo) return;
+    const pagina = this.pagina;
+    const datos = pagina.datos;
 
-    const disponibles = modo === "tiros" && jugador ? jugador.filas
-      : (modo === "partidos" || modo === "corners") && equipo ? equipo.filas
-        : modo === "comparar" && duelo ? (() => {
-          const enB = new Set(duelo.b.filas.map((fila) => fila.competicion));
-          return duelo.a.filas.filter((fila) => enB.has(fila.competicion));
-        })() : [];
-    if (disponibles.length) UI.actualizarCompeticiones(disponibles);
+    if (["tiros", "partidos", "corners", "comparar"].includes(modo)) {
+      const definiciones = this.definicionesFiltros(modo, datos);
+      // Una competicion elegida que ya no existe en este resultado se descarta
+      const competicion = definiciones?.find((d) => d.clave === "competicion");
+      if (competicion && !competicion.opciones.some(([clave]) => clave === pagina.filtros.competicion)) {
+        pagina.filtros.competicion = "todos";
+      }
+      UI.pintarFiltros(definiciones, pagina.filtros, FILTROS[modo], (cambios) => this.cambiarFiltros(cambios));
+    }
+    if (!datos && modo !== "hoy" && modo !== "rankings") return;
 
-    const linea = Number(UI.refs.selectorLinea().value);
-    if (modo === "tiros" && jugador) {
-      Vistas.jugador(jugador.candidato, jugador.id, this.filtrar(jugador.filas, { sede: false }).slice(0, cuantos), {
-        linea,
-        metrica: UI.refs.selectorMetricaTiros().value,
+    const { muestra: cuantos, linea } = pagina.filtros;
+    if (modo === "tiros") {
+      Vistas.jugador(datos.candidato, datos.id, this.filtrar(datos.filas, { sede: false }).slice(0, cuantos), {
+        linea, metrica: pagina.filtros.metrica,
       });
-    } else if (modo === "partidos" && equipo) {
-      Vistas.partidos(equipo.equipo, this.filtrar(equipo.filas).slice(0, cuantos), { linea });
-    } else if (modo === "corners" && equipo) {
-      Vistas.corners(equipo.equipo, this.filtrar(equipo.filas).slice(0, cuantos), { linea });
-    } else if (modo === "comparar" && duelo) {
+    } else if (modo === "partidos") {
+      Vistas.partidos(datos.equipo, this.filtrar(datos.filas).slice(0, cuantos), { linea });
+    } else if (modo === "corners") {
+      Vistas.corners(datos.equipo, this.filtrar(datos.filas).slice(0, cuantos), { linea });
+    } else if (modo === "comparar") {
       // Recortar y recalcular: cambiar el número de partidos no vuelve a descargar
       const conPerfil = (lado, letra) => {
         const filas = this.filtrar(lado.filas, { lado: letra }).slice(0, cuantos);
@@ -628,12 +660,16 @@ const App = {
         return { ...lado, filas, filasTodas: lado.filas, perfil: Logica.perfil(filas) };
       };
       Vistas.comparacion(
-        conPerfil(duelo.a, "a"),
-        conPerfil(duelo.b, "b"),
-        this.filtrar(duelo.cruces || [], { lado: "a" }),
-        this.filtroSedeActivo(),
+        conPerfil(datos.a, "a"),
+        conPerfil(datos.b, "b"),
+        this.filtrar(datos.cruces || [], { lado: "a" }),
+        pagina.filtros.sede,
+        {
+          pestana: this.estado.vistaComparar,
+          alCambiarPestana: (pestana) => { this.estado.vistaComparar = pestana; this.render(); },
+          proyeccion: () => this.panelProyeccion(datos),
+        },
       );
-      if (UI.refs.modalProyeccion().open) this.renderProyeccion();
     } else if (modo === "hoy" && this.estado.agenda) {
       const fecha = this.fechaLocalYmd(this.estado.agendaDia);
       Vistas.hoy(
@@ -646,6 +682,8 @@ const App = {
           alCambiarLiga: (liga) => { this.estado.agendaLiga = liga; },
           radar: this.estado.radar[fecha] || {},
           alGenerarRadar: (liga) => this.generarRadar(liga),
+          muestra: pagina.filtros.muestra,
+          alCambiarMuestra: (n) => { pagina.filtros.muestra = Number(n); },
           mercado: this.estado.radarMercado,
           linea: this.estado.radarLinea,
           soloProbables: this.estado.radarSolo50,

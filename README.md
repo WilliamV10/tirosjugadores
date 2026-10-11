@@ -135,6 +135,27 @@ crear el archivo y añadir su `<script>` en `index.html` antes de `js/app.js`.
 
 ### Interfaz
 
+**Rediseño de octubre de 2026.** La web adopta la identidad de la app Android («Mesa de
+análisis»): neutros cálidos, Archivo para títulos, IBM Plex Mono para toda cifra,
+naranja solo para navegación y acciones, azul y ámbar para los dos equipos (paleta
+validada en claro y oscuro). Lo que cambió en el uso:
+
+- **Cada modo tiene su propio estado.** Búsqueda, filtros y resultado son de cada modo:
+  un «Solo local» elegido para un equipo ya no se arrastra al siguiente, a Córners ni a
+  la comparativa, y el buscador de jugadores no hereda «Real Madrid vs Barcelona». Una
+  búsqueda nueva empieza con los filtros por defecto (salvo la muestra). Cada modo tiene
+  su dirección (`#comparar`, `#hoy`…), así que Atrás y los enlaces funcionan.
+- **Filtros solo con resultado**, en una barra con controles segmentados; lo que se
+  aparta de lo normal se marca y se deshace con «Restablecer».
+- **Sin modal.** La proyección es una pestaña de la comparativa (Resumen · Proyección ·
+  Entre ellos · Partidos), con sus apartados en una fila y la línea elegida en un
+  control segmentado.
+- **Móvil**: la navegación baja al pie de la pantalla, como en la app.
+- **Portada** con cifras reales del índice en lugar del gráfico de adorno.
+
+Lo que sigue es la descripción anterior de las piezas, que siguen ahí:
+
+
 La portada muestra **cinco tarjetas de modo** (tiros por jugador / partidos de un equipo /
 córners por partido / comparar dos equipos / partidos de hoy); al elegir una se convierten en pestañas y
 aparece el buscador con ejemplos clicables. Cada modo tiene **su propio color** (azul,

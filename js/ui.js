@@ -35,26 +35,17 @@ const UI = {
 
   refs: {
     cuerpo: () => document.body,
-    hero: () => document.getElementById("hero"),
+    portada: () => document.getElementById("portada"),
+    portadaCifras: () => document.getElementById("portada-cifras"),
+    pagina: () => document.getElementById("pagina"),
+    paginaTitulo: () => document.getElementById("pagina-titulo"),
+    paginaDesc: () => document.getElementById("pagina-desc"),
     modos: () => document.getElementById("modos"),
     formulario: () => document.getElementById("formulario"),
     entrada: () => document.getElementById("entrada-nombre"),
-    selector: () => document.getElementById("selector-partidos"),
-    selectorSede: () => document.getElementById("selector-sede"),
-    selectorCompeticion: () => document.getElementById("selector-competicion"),
-    selectorMetricaTiros: () => document.getElementById("selector-metrica-tiros"),
-    selectorLinea: () => document.getElementById("selector-linea"),
-    botonProyeccion: () => document.getElementById("boton-proyeccion"),
-    modalProyeccion: () => document.getElementById("modal-proyeccion"),
-    cerrarProyeccion: () => document.getElementById("cerrar-proyeccion"),
-    tabsProyeccion: () => document.querySelectorAll(".modal-tab"),
-    controlLineaGoles: () => document.getElementById("control-linea-goles"),
-    controlLineaCorners: () => document.getElementById("control-linea-corners"),
-    selectorProyeccionGoles: () => document.getElementById("selector-proyeccion-goles"),
-    selectorProyeccionCorners: () => document.getElementById("selector-proyeccion-corners"),
-    contenidoProyeccion: () => document.getElementById("contenido-proyeccion"),
     boton: () => document.getElementById("boton-buscar"),
     ejemplos: () => document.getElementById("ejemplos"),
+    filtros: () => document.getElementById("filtros"),
     estado: () => document.getElementById("estado"),
     fuenteDatos: () => document.getElementById("fuente-datos"),
     candidatos: () => document.getElementById("candidatos"),
@@ -72,28 +63,49 @@ const UI = {
     nodo.hidden = !mensaje;
   },
 
+  /** Indicador de frescura de los datos en la barra superior. */
   mostrarFuente(indice, modelo = null) {
     const nodo = this.refs.fuenteDatos();
     if (!nodo) return;
-    const punto = this.el("span", { class: "punto-vivo" });
+    const texto = nodo.querySelector(".fuente-texto");
     if (!indice) {
-      nodo.replaceChildren(punto, "ESPN · respaldo de red");
+      texto.textContent = "Sin datos publicados · ESPN en vivo";
       nodo.title = "No se pudo cargar datos/indice.json";
+      nodo.classList.add("aviso");
       return;
     }
     const fecha = new Date(indice.generadoEn);
-    const textoFecha = Number.isNaN(fecha.getTime()) ? "" : ` · ${fecha.toLocaleString("es-ES")}`;
+    const valida = !Number.isNaN(fecha.getTime());
     // Los ratings se generan en un segundo paso (bd/generar-modelo.js). Si se
     // reexportan los datos y se olvida, las proyecciones seguirían usando los
     // ratings viejos sin decirlo: aquí se dice.
     const desfasado = modelo?.generadoEn && indice.generadoEn
       && new Date(modelo.generadoEn) < new Date(indice.generadoEn);
-    nodo.replaceChildren(punto, `JSON publicado${textoFecha}`,
-      ...(desfasado ? [this.el("span", { class: "aviso-modelo" }, ["modelo desfasado"])] : []));
-    nodo.classList.toggle("desfasado", Boolean(desfasado));
+    texto.textContent = valida
+      ? `Datos del ${fecha.toLocaleDateString("es-ES", { day: "numeric", month: "short" })}${desfasado ? " · modelo desfasado" : ""}`
+      : "Datos publicados";
+    nodo.classList.toggle("aviso", Boolean(desfasado));
     nodo.title = desfasado
       ? `Los ratings son del ${new Date(modelo.generadoEn).toLocaleString("es-ES")}, anteriores a estos datos. Ejecuta: node bd/generar-modelo.js`
-      : `${Object.keys(indice.competiciones || {}).length} competiciones · ${Object.keys(indice.equipos || {}).length} equipos`;
+      : `Actualizado el ${valida ? fecha.toLocaleString("es-ES") : "–"} · ${Object.keys(indice.competiciones || {}).length} competiciones`;
+  },
+
+  /** Cifras reales de la base en la portada, en lugar de un gráfico de adorno. */
+  mostrarCifrasPortada(indice, modelo = null) {
+    const nodo = this.refs.portadaCifras();
+    if (!nodo || !indice) return;
+    const partidos = Object.values(indice.competiciones || {})
+      .reduce((suma, c) => suma + (c.temporadas || []).reduce((s, t) => s + (t.partidos || 0), 0), 0);
+    const cifras = [
+      [partidos.toLocaleString("es-ES"), "partidos en la base"],
+      [Object.keys(indice.equipos || {}).length.toLocaleString("es-ES"), "equipos"],
+      [String(Object.keys(indice.competiciones || {}).length), "competiciones"],
+    ];
+    const acierto = modelo?.calibracion?.partidos;
+    if (acierto) cifras.push([acierto.toLocaleString("es-ES"), "partidos de prueba del modelo"]);
+    nodo.replaceChildren(...cifras.map(([valor, etiqueta]) => this.el("div", {}, [
+      this.el("dt", {}, [etiqueta]), this.el("dd", {}, [valor]),
+    ])));
   },
 
   limpiar() {
@@ -111,59 +123,105 @@ const UI = {
     );
   },
 
-  /** Modo activo: compacta la portada y tiñe la interfaz con su color. */
+  /** Abre la pagina de un modo (o la portada si modo es null). */
   activarModo(modo) {
-    const ajustes = CONFIG.modos[modo];
-    this.refs.cuerpo().dataset.modo = modo;
-    this.refs.hero().classList.add("compacto");
-    this.refs.modos().classList.add("compacto");
+    const ajustes = modo ? CONFIG.modos[modo] : null;
+    this.refs.cuerpo().dataset.modo = modo || "";
+    this.refs.portada().hidden = Boolean(modo);
+    this.refs.pagina().hidden = !modo;
     for (const boton of this.refs.modos().querySelectorAll(".modo")) {
       const activo = boton.dataset.modo === modo;
       boton.classList.toggle("activo", activo);
-      boton.setAttribute("aria-pressed", String(activo));
+      if (activo) boton.setAttribute("aria-current", "page");
+      else boton.removeAttribute("aria-current");
     }
-    const vistaPropia = modo === "hoy" || modo === "rankings";
-    this.refs.formulario().hidden = vistaPropia;
-    this.refs.selectorSede().hidden = ajustes.tipo === "player";
-    const opcionPartido = this.refs.selectorSede().querySelector('option[value="partido"]');
-    opcionPartido.hidden = modo !== "comparar";
-    if (modo !== "comparar" && this.refs.selectorSede().value === "partido") this.refs.selectorSede().value = "todos";
-    this.refs.selectorMetricaTiros().hidden = modo !== "tiros";
-    this.configurarLineas(modo);
-    this.refs.botonProyeccion().hidden = modo !== "comparar";
-    if (modo !== "comparar" && this.refs.modalProyeccion().open) this.refs.modalProyeccion().close();
+    if (!ajustes) return;
+    this.refs.paginaTitulo().textContent = ajustes.titulo;
+    this.refs.paginaDesc().textContent = ajustes.descripcion;
+    // Hoy y Ligas tienen sus propios controles dentro de la vista
+    const conBuscador = Boolean(ajustes.placeholder);
+    // Su vista ya trae título y controles propios: la cabecera sobraría
+    this.refs.pagina().querySelector(".pagina-cabecera").hidden = !conBuscador;
+    this.refs.formulario().hidden = !conBuscador;
+    this.refs.ejemplos().hidden = !conBuscador;
     this.refs.entrada().placeholder = ajustes.placeholder;
-    if (!vistaPropia) this.refs.entrada().focus();
   },
 
-  configurarLineas(modo) {
-    const principal = this.refs.selectorLinea();
-    const aPuerta = modo === "tiros" && this.refs.selectorMetricaTiros().value === "tirosPuerta";
-    const opciones = modo === "tiros"
-      ? aPuerta
-        ? [[0.5, "1+ a puerta"], [1.5, "2+ a puerta"], [2.5, "3+ a puerta"], [3.5, "4+ a puerta"]]
-        : [[0.5, "1+ tiros"], [1.5, "2+ tiros"], [2.5, "3+ tiros"], [3.5, "4+ tiros"]]
-      : modo === "corners"
-        ? [[8.5, "Más de 8,5 córners"], [9.5, "Más de 9,5 córners"], [10.5, "Más de 10,5 córners"], [11.5, "Más de 11,5 córners"]]
-        : [[1.5, "Más de 1,5 goles"], [2.5, "Más de 2,5 goles"], [3.5, "Más de 3,5 goles"]];
-    const llenar = (select, items, elegido) => {
-      select.replaceChildren(...items.map(([valor, texto]) => this.el("option", { value: valor }, [texto])));
-      select.value = String(elegido);
+  /* ---------- Controles ---------- */
+
+  /** Control segmentado: un grupo de botones del que solo uno esta activo.
+      Se ve de un vistazo que opcion manda, cosa que un <select> esconde. */
+  segmentado({ etiqueta, opciones, valor, alCambiar, compacto = false }) {
+    const grupo = this.el("div", {
+      class: `segmentado${compacto ? " compacto" : ""}`, role: "radiogroup", "aria-label": etiqueta,
+    }, opciones.map(([clave, texto, titulo]) => {
+      const activo = String(clave) === String(valor);
+      const boton = this.el("button", {
+        type: "button", role: "radio", "aria-checked": String(activo),
+        class: activo ? "activo" : "", ...(titulo ? { title: titulo } : {}),
+      }, [texto]);
+      boton.addEventListener("click", () => { if (!activo) alCambiar(clave); });
+      return boton;
+    }));
+    return grupo;
+  },
+
+  /** Pestañas de una vista. Fila unica que se desplaza en horizontal en el
+      movil, en vez de partirse en dos filas. */
+  pestanas(items, activa, alCambiar, { etiqueta = "Secciones", clase = "" } = {}) {
+    const fila = this.el("div", { class: `pestanas ${clase}`.trim(), role: "tablist", "aria-label": etiqueta },
+      items.map(([clave, texto]) => {
+        const activo = clave === activa;
+        const boton = this.el("button", {
+          type: "button", role: "tab", "aria-selected": String(activo), class: activo ? "activa" : "",
+        }, [texto]);
+        boton.addEventListener("click", () => { if (!activo) alCambiar(clave); });
+        return boton;
+      }));
+    // La pestaña activa siempre a la vista, aunque la fila se desplace
+    requestAnimationFrame(() => fila.querySelector(".activa")?.scrollIntoView?.({ block: "nearest", inline: "nearest" }));
+    return fila;
+  },
+
+  /** Barra de filtros de un resultado. `definiciones`: [{ clave, etiqueta,
+      tipo: "segmentado" | "select", opciones }]. Lo que se aparta de lo que
+      trae el modo por defecto se marca y se puede restablecer de un toque. */
+  pintarFiltros(definiciones, valores, defecto, alCambiar) {
+    const contenedor = this.refs.filtros();
+    if (!definiciones?.length) {
+      contenedor.hidden = true;
+      contenedor.replaceChildren();
+      return;
+    }
+    const cambiados = definiciones.filter((d) => String(valores[d.clave]) !== String(defecto[d.clave]));
+    const control = (d) => {
+      if (d.tipo === "select") {
+        const select = this.el("select", { "aria-label": d.etiqueta }, d.opciones.map(([clave, texto]) =>
+          this.el("option", { value: clave }, [texto])));
+        select.value = String(valores[d.clave]);
+        select.addEventListener("change", () => alCambiar({ [d.clave]: select.value }));
+        return select;
+      }
+      return this.segmentado({
+        etiqueta: d.etiqueta, opciones: d.opciones, valor: valores[d.clave],
+        alCambiar: (valor) => alCambiar({ [d.clave]: valor }),
+      });
     };
-    principal.hidden = modo === "comparar";
-    llenar(principal, opciones, modo === "tiros" ? (aPuerta ? 0.5 : 1.5) : modo === "corners" ? 9.5 : 2.5);
+    const grupos = definiciones.map((d) => this.el("div", {
+      class: `filtro${cambiados.includes(d) ? " cambiado" : ""}`,
+    }, [this.el("span", { class: "filtro-etiqueta" }, [d.etiqueta]), control(d)]));
+    const restablecer = this.el("button", { type: "button", class: "filtro-restablecer" }, [
+      `Restablecer${cambiados.length ? ` (${cambiados.length})` : ""}`,
+    ]);
+    restablecer.disabled = !cambiados.length;
+    restablecer.addEventListener("click", () =>
+      alCambiar(Object.fromEntries(definiciones.map((d) => [d.clave, defecto[d.clave]]))));
+    contenedor.replaceChildren(this.el("div", { class: "filtros-grupos" }, grupos), restablecer);
+    contenedor.hidden = false;
   },
 
-  actualizarCompeticiones(filas) {
-    const select = this.refs.selectorCompeticion();
-    const anterior = select.value;
-    const nombres = [...new Set(filas.map((fila) => fila.competicion).filter(Boolean))]
-      .sort((a, b) => a.localeCompare(b, "es"));
-    select.replaceChildren(
-      this.el("option", { value: "todos" }, ["Todas las competiciones"]),
-      ...nombres.map((nombre) => this.el("option", { value: nombre }, [nombre])),
-    );
-    select.value = nombres.includes(anterior) ? anterior : "todos";
+  ocultarFiltros() {
+    this.pintarFiltros(null);
   },
 
   /** Atajos de ejemplo bajo el buscador, para no empezar con la página vacía. */
