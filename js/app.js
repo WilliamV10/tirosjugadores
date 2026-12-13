@@ -20,6 +20,7 @@ const FILTROS = {
   corners: { muestra: 10, sede: "todos", competicion: "todos", linea: 9.5 },
   comparar: { muestra: 10, sede: "todos", competicion: "todos" },
   hoy: { muestra: 10 },
+  picks: {},
   rankings: {},
 };
 
@@ -36,7 +37,7 @@ const OPCIONES = {
   },
 };
 
-const MODOS = ["hoy", "comparar", "partidos", "corners", "tiros", "rankings"];
+const MODOS = ["hoy", "comparar", "partidos", "corners", "tiros", "picks", "rankings"];
 
 const App = {
   estado: {
@@ -54,6 +55,11 @@ const App = {
     radarMercado: "destaca",
     radarLinea: null,
     radarSolo50: true,
+    radarSinContraCasa: false,
+    combinada: [],           // selecciones { eventId, opcion, r }: una por partido
+    rachas: {},              // por fecha: rachas activas de los equipos que juegan
+    rachaTipo: "todas",
+    rachaSoloSiguen: false,
     rankings: null,
     // Comparativa: pestaña y apartado de la proyeccion
     vistaComparar: "resumen",
@@ -61,6 +67,9 @@ const App = {
     lineaGoles: 2.5,
     lineaCorners: 9.5,
     mercadoLineas: "goles",
+    // Pestaña «Gráficas»: métrica elegida y la línea de cada métrica
+    graficaMetrica: "golesTotal",
+    graficaLineas: {},
   },
 
   get pagina() {
@@ -121,6 +130,7 @@ const App = {
     if (pagina.mensaje) UI.mostrarEstado(pagina.mensaje.texto, pagina.mensaje);
     if (modo === "hoy") this.cargarAgenda(this.estado.agendaDia);
     else if (modo === "rankings") this.cargarRankings();
+    else if (modo === "picks") this.cargarPicks();
     else this.render();
   },
 
@@ -244,6 +254,22 @@ const App = {
     this.render();
   },
 
+  /* ---------- Picks ---------- */
+
+  /** Pinta los picks y resuelve en segundo plano los que ya se jugaron. */
+  async cargarPicks() {
+    this.estado.picksResolviendo = true;
+    this.render();
+    try {
+      const resueltos = await Picks.resolverPendientes();
+      this.estado.picksMensaje = resueltos ? `${resueltos} ${resueltos === 1 ? "pick resuelto" : "picks resueltos"} ahora mismo.` : "";
+    } catch (error) {
+      this.estado.picksMensaje = `No se pudieron resolver los pendientes: ${error.message}`;
+    }
+    this.estado.picksResolviendo = false;
+    this.render();
+  },
+
   /* ---------- Agenda y radar ---------- */
 
   async generarRadar(ligaId = "todas") {
@@ -262,7 +288,7 @@ const App = {
         FuenteLocal.partidosDeEquipo(partido.local.id),
         FuenteLocal.partidosDeEquipo(partido.visitante.id),
       ]);
-      const contexto = this.contextoModelo(modelo, liga.slug, partido.local.id, partido.visitante.id);
+      const contexto = this.contextoModelo(modelo, liga.slug, partido.local.id, partido.visitante.id, partido.cuotas);
       contexto.nombreLocal = partido.local.displayName;
       contexto.nombreVisitante = partido.visitante.displayName;
       // Con ratings basta con conocer a los dos equipos; las filas solo aportan
@@ -274,6 +300,10 @@ const App = {
       const cabecera = {
         partido: `${partido.local.displayName} vs ${partido.visitante.displayName}`,
         competicion: liga.nombre,
+        eventId: String(partido.eventId), fecha: partido.fecha, ligaSlug: liga.slug,
+        idLocal: String(partido.local.id), idVisitante: String(partido.visitante.id),
+        nombreLocal: partido.local.displayName, nombreVisitante: partido.visitante.displayName,
+        cuotas: partido.cuotas || null,
       };
       resultados[String(partido.eventId)] = calculo
         ? { ...calculo, ...cabecera }
@@ -285,15 +315,40 @@ const App = {
     this.render();
   },
 
+  /** Rachas activas de los equipos de la agenda (todas las ligas o la elegida). */
+  async generarRachas(ligaId = "todas") {
+    const fecha = this.fechaLocalYmd(this.estado.agendaDia);
+    const ligas = (this.estado.agenda || []).filter((liga) => ligaId === "todas" || liga.id === ligaId);
+    this.estado.rachas[fecha] = { cargando: true, items: [] };
+    this.render();
+    const modelo = this.estado.modelo || await FuenteLocal.modelo();
+    const items = [];
+    await Promise.all(ligas.flatMap((liga) => liga.partidos
+      .filter((partido) => partido.estado === "pre")
+      .flatMap((partido) => [[partido.local, partido.visitante, true], [partido.visitante, partido.local, false]]
+        .map(async ([equipo, rival, enCasa]) => {
+          const filas = await FuenteLocal.partidosDeEquipo(equipo.id);
+          if (!Array.isArray(filas) || filas.length < 6) return;
+          const sinAmistosos = filas.filter((f) => !/friendly/.test(f.ligaSlug || ""));
+          for (const racha of Logica.rachasActivas(sinAmistosos, { continuacion: modelo?.rachas })) {
+            items.push({ ...racha, equipo, rival, enCasa, partido, liga });
+          }
+        }))));
+    items.sort((a, b) => (b.siguio ?? 0) - (b.normal ?? 0) - ((a.siguio ?? 0) - (a.normal ?? 0)) || b.seguidas - a.seguidas);
+    this.estado.rachas[fecha] = { cargando: false, items, liga: ligaId };
+    this.render();
+  },
+
   /** Lo que el modelo aporta a una proyeccion: las tasas ya calibradas de los
       dos equipos y el escenario neutral de la competicion, que es la vara con
       la que se mide la ventaja de cada mercado. Sin modelo devuelve todo a null
       y Logica cae en las medias encogidas de la muestra. */
-  contextoModelo(modelo, ligaSlug, idLocal, idVisitante) {
+  contextoModelo(modelo, ligaSlug, idLocal, idVisitante, cuotas = null) {
     if (!modelo || typeof Modelo === "undefined") return { ratings: null, neutro: null, base: null };
     const neutro = Modelo.neutro(modelo, ligaSlug);
     return {
-      ratings: Modelo.proyectar(modelo, { ligaSlug, idLocal, idVisitante }),
+      // Con cuotas de la casa (agenda de ESPN) el modelo se mezcla con ellas
+      ratings: Modelo.proyectar(modelo, { ligaSlug, idLocal, idVisitante, cuotas }),
       neutro,
       base: neutro,
     };
@@ -365,7 +420,7 @@ const App = {
           || respaldo(equipo);
       };
       const [local, visitante] = await Promise.all([resolver(partido.local), resolver(partido.visitante)]);
-      await this.compararEquipos(local, visitante, { ligaSlug: liga.slug });
+      await this.compararEquipos(local, visitante, { ligaSlug: liga.slug, cuotas: partido.cuotas || null, partido });
     } catch (error) {
       this.avisar("comparar", `No se pudo analizar el partido: ${error.message}`, { error: true });
     } finally {
@@ -560,7 +615,7 @@ const App = {
     }
   },
 
-  async compararEquipos(equipoA, equipoB, { ligaSlug = null } = {}) {
+  async compararEquipos(equipoA, equipoB, { ligaSlug = null, cuotas = null, partido = null } = {}) {
     // Los amistosos no dicen nada del rendimiento: fuera de la comparativa
     const ladoA = this.ladoDeEquipo(equipoA, { conAmistosos: false });
     const ladoB = this.ladoDeEquipo(equipoB, { conAmistosos: false });
@@ -589,12 +644,28 @@ const App = {
       // La competicion fija la linea base de goles y la ventaja de campo
       ligaSlug: ligaSlug || equipoA.defaultLeagueSlug || null,
       cruces: resultado.cruces,
+      // Sólo si se llegó desde la agenda: cuotas de la casa y el partido de hoy
+      cuotas, partido,
     };
     this.avisar("comparar", "");
     if (this.estado.modo === "comparar") this.render();
   },
 
   /* ---------- Render ---------- */
+
+  /** La proyeccion del partido con los mismos filtros que la pestaña
+      Proyección: es la que da «el modelo» en las gráficas. */
+  proyeccionDuelo(duelo) {
+    const cuantos = this.pagina.filtros.muestra;
+    const filasA = this.filtrar(duelo.a.filas, { lado: "a" }).slice(0, cuantos);
+    const filasB = this.filtrar(duelo.b.filas, { lado: "b" }).slice(0, cuantos);
+    const contexto = this.contextoModelo(this.estado.modelo, duelo.ligaSlug, duelo.a.id, duelo.b.id, duelo.cuotas);
+    return Logica.proyectarPartido(filasA, filasB, {
+      ...contexto,
+      filasResultadoA: this.filtrarCompeticion(duelo.a.filas).filter((f) => f.enCasa).slice(0, cuantos),
+      filasResultadoB: this.filtrarCompeticion(duelo.b.filas).filter((f) => !f.enCasa).slice(0, cuantos),
+    });
+  },
 
   /** La proyeccion del duelo, con sus propios apartados y lineas. */
   panelProyeccion(duelo) {
@@ -607,7 +678,7 @@ const App = {
     const visitasB = this.filtrarCompeticion(duelo.b.filas).filter((fila) => !fila.enCasa).slice(0, cuantos);
     const cruces = this.filtrarCompeticion(duelo.cruces || []);
     const crucesMismaSede = cruces.filter((fila) => fila.enCasa);
-    const contexto = this.contextoModelo(this.estado.modelo, duelo.ligaSlug, duelo.a.id, duelo.b.id);
+    const contexto = this.contextoModelo(this.estado.modelo, duelo.ligaSlug, duelo.a.id, duelo.b.id, duelo.cuotas);
     return Vistas.proyeccion(lado(duelo.a, "a"), lado(duelo.b, "b"), {
       lineaGoles: this.estado.lineaGoles,
       lineaCorners: this.estado.lineaCorners,
@@ -640,7 +711,7 @@ const App = {
       }
       UI.pintarFiltros(definiciones, pagina.filtros, FILTROS[modo], (cambios) => this.cambiarFiltros(cambios));
     }
-    if (!datos && modo !== "hoy" && modo !== "rankings") return;
+    if (!datos && !["hoy", "rankings", "picks"].includes(modo)) return;
 
     const { muestra: cuantos, linea } = pagina.filtros;
     if (modo === "tiros") {
@@ -668,6 +739,18 @@ const App = {
           pestana: this.estado.vistaComparar,
           alCambiarPestana: (pestana) => { this.estado.vistaComparar = pestana; this.render(); },
           proyeccion: () => this.panelProyeccion(datos),
+          graficas: () => Vistas.graficasDuelo(conPerfil(datos.a, "a"), conPerfil(datos.b, "b"), {
+            proyeccion: this.proyeccionDuelo(datos),
+            metrica: this.estado.graficaMetrica,
+            lineas: this.estado.graficaLineas,
+            alCambiar: ({ metrica, lineas }) => { this.estado.graficaMetrica = metrica; this.estado.graficaLineas = lineas; },
+          }),
+          exportar: () => Logica.exportarComparativa(conPerfil(datos.a, "a"), conPerfil(datos.b, "b"), {
+            cruces: this.filtrar(datos.cruces || [], { lado: "a" }),
+            proyeccion: this.proyeccionDuelo(datos),
+            partido: datos.partido, cuotas: datos.cuotas,
+            filtros: { ...pagina.filtros },
+          }),
         },
       );
     } else if (modo === "hoy" && this.estado.agenda) {
@@ -682,6 +765,27 @@ const App = {
           alCambiarLiga: (liga) => { this.estado.agendaLiga = liga; },
           radar: this.estado.radar[fecha] || {},
           alGenerarRadar: (liga) => this.generarRadar(liga),
+          rachas: this.estado.rachas[fecha] || {},
+          alGenerarRachas: (liga) => this.generarRachas(liga),
+          rachaTipo: this.estado.rachaTipo,
+          rachaSoloSiguen: this.estado.rachaSoloSiguen,
+          alCambiarRachas: (cambios) => { Object.assign(this.estado, cambios); this.render(); },
+          combinada: this.estado.combinada,
+          alCombinar: (opcion, r) => {
+            // Una por partido: marcar otra del mismo partido la sustituye
+            const resto = this.estado.combinada.filter((s) => s.eventId !== r.eventId);
+            const ya = this.estado.combinada.some((s) => s.eventId === r.eventId && s.opcion.clave === opcion.clave);
+            this.estado.combinada = ya ? resto : [...resto, { eventId: r.eventId, opcion, r }].slice(-6);
+            this.render();
+          },
+          alVaciarCombinada: () => { this.estado.combinada = []; this.render(); },
+          alGuardarCombinada: () => {
+            for (const s of this.estado.combinada) {
+              Picks.guardar({ ...s.opcion, casa: Mercado.lecturaDeOpcion(s.opcion.clave, s.r)?.casa }, s.r,
+                { nota: `Combinada de ${this.estado.combinada.length}` });
+            }
+            this.render();
+          },
           muestra: pagina.filtros.muestra,
           alCambiarMuestra: (n) => { pagina.filtros.muestra = Number(n); },
           mercado: this.estado.radarMercado,
@@ -696,8 +800,30 @@ const App = {
           },
           alCambiarLinea: (valor) => { this.estado.radarLinea = valor; this.render(); },
           alCambiarFiltro: (activo) => { this.estado.radarSolo50 = activo; this.render(); },
+          sinContraCasa: this.estado.radarSinContraCasa,
+          alCambiarContraCasa: (activo) => { this.estado.radarSinContraCasa = activo; this.render(); },
+          esPick: (eventId, clave) => Picks.esta(eventId, clave),
+          alGuardarPick: (opcion, r) => Picks.guardar({ ...opcion, casa: Mercado.lecturaDeOpcion(opcion.clave, r)?.casa }, r, { muestra: this.estado.radar[fecha]?.muestra }),
         },
       );
+    } else if (modo === "picks") {
+      Vistas.picks(Picks.todos(), {
+        resolviendo: this.estado.picksResolviendo,
+        mensaje: this.estado.picksMensaje,
+        filtro: this.estado.picksFiltro || "todos",
+        alCambiarFiltro: (filtro) => { this.estado.picksFiltro = filtro; this.render(); },
+        alQuitar: (id) => { Picks.quitar(id); this.render(); },
+        alResolver: () => this.cargarPicks(),
+        alImportar: (texto) => {
+          try {
+            const n = Picks.importar(texto);
+            this.estado.picksMensaje = `${n} ${n === 1 ? "pick importado" : "picks importados"}.`;
+          } catch (error) {
+            this.estado.picksMensaje = `No se pudo importar: ${error.message}`;
+          }
+          this.render();
+        },
+      });
     } else if (modo === "rankings" && this.estado.rankings) {
       Vistas.rankings(this.estado.rankings, (slug, limite, categoria) => this.cargarRankings(slug, limite, categoria));
     }

@@ -55,6 +55,16 @@ const Modelo = {
     // aprende despacio y se encoge mas el total.
     kTarjetas: 0.010,
     encogimientoTotalTarjetas: 0.85, // medido con bd/barrer-tarjetas.js
+    // Cuotas de la casa (js/mercado.js). Cuánto pesa la casa en el dominio
+    // (quién es mejor: 1X2) y en el total de goles, cuánto de lo que la casa
+    // mueve el dominio se arrastra a córners y tiros a puerta, y cuánto pesa
+    // la expectativa de la casa al aprender los ratings. Medidos con
+    // bd/barrer-mercado.js; 0 desactiva cada pieza.
+    pesoMercadoDominio: 0.9,
+    pesoMercadoTotal: 0.9,
+    arrastreCorners: 0.3,
+    arrastreTiros: 0.8,
+    mezclaMercado: 0.6,
   },
 
   /* ---------- Estado ---------- */
@@ -247,7 +257,7 @@ const Modelo = {
 
   /** Goles y corners esperados de cada lado. Devuelve null si no conoce a
       ninguno de los dos equipos: es preferible callar a inventar. */
-  proyectar(estado, { ligaSlug, idLocal, idVisitante, calibrar = true } = {}) {
+  proyectar(estado, { ligaSlug, idLocal, idVisitante, calibrar = true, cuotas = null } = {}) {
     if (!estado || !idLocal || !idVisitante) return null;
     const local = estado.equipos.get(String(idLocal));
     const visitante = estado.equipos.get(String(idVisitante));
@@ -263,7 +273,7 @@ const Modelo = {
     // correccion y derivarian sin parar.
     const ajustar = (a, b, base, k) => calibrar ? this._calibrarTotal(a, b, base, k) : { a, b };
 
-    const goles = ajustar(
+    let goles = ajustar(
       baseGoles * Math.exp(local.atk * credL + visitante.def * credV + campo),
       baseGoles * Math.exp(visitante.atk * credV + local.def * credL - campo),
       baseGoles * 2,
@@ -312,16 +322,49 @@ const Modelo = {
       this.PARAMETROS.encogimientoTotalTarjetas,
     ) : null;
 
+    // Con cuotas, la casa corrige el dominio y el total de goles; córners y
+    // tiros se llevan la parte del dominio que se arrastre (su total no se
+    // toca: la casa no publica esas líneas).
+    const golesModelo = { a: goles.a, b: goles.b };
+    let mercado = null;
+    let cornersFinal = corners;
+    let tirosFinal = tiros;
+    if (calibrar && cuotas && typeof Mercado !== "undefined") {
+      const P = this.PARAMETROS;
+      const lectura = Mercado.lectura(cuotas, goles.a + goles.b);
+      const mezcla = Mercado.mezclar(goles.a, goles.b, lectura, {
+        pesoDominio: P.pesoMercadoDominio, pesoTotal: P.pesoMercadoTotal,
+      });
+      if (mezcla) {
+        goles = { a: mezcla.golesLocal, b: mezcla.golesVisitante };
+        const arrastrar = (par, beta) => {
+          if (!par || !beta) return par;
+          const total = par.a + par.b;
+          const dominio = Math.log(par.a / par.b) + beta * mezcla.desplazamientoDominio;
+          const a = total / (1 + Math.exp(-dominio));
+          return { a, b: total - a };
+        };
+        cornersFinal = arrastrar(corners, P.arrastreCorners);
+        tirosFinal = arrastrar(tiros, P.arrastreTiros);
+        mercado = {
+          x12: lectura.x12, mas: lectura.mas, linea: lectura.linea, cuotas: lectura.cuotas,
+          totalCasa: lectura.total, margen1x2: lectura.margen1x2,
+          golesModeloLocal: golesModelo.a, golesModeloVisitante: golesModelo.b,
+        };
+      }
+    }
+
     return {
       golesLocal: goles.a, golesVisitante: goles.b,
+      mercado,
       tarjetasLocal: tarjetas ? tarjetas.a : null,
       tarjetasVisitante: tarjetas ? tarjetas.b : null,
       baseTarjetas: baseTarjetas * 2,
       fraccionPrimeraParte: this.fraccionPrimeraParte(estado, ligaSlug),
-      cornersLocal: corners ? corners.a : null,
-      cornersVisitante: corners ? corners.b : null,
-      tirosPuertaLocal: tiros ? tiros.a : null,
-      tirosPuertaVisitante: tiros ? tiros.b : null,
+      cornersLocal: cornersFinal ? cornersFinal.a : null,
+      cornersVisitante: cornersFinal ? cornersFinal.b : null,
+      tirosPuertaLocal: tirosFinal ? tirosFinal.a : null,
+      tirosPuertaVisitante: tirosFinal ? tirosFinal.b : null,
       credibilidad: Math.min(credL, credV),
       partidosLocal: local.pj,
       partidosVisitante: visitante.pj,
@@ -391,8 +434,21 @@ const Modelo = {
       ? goles * (1 - mezclaTiros) + tirosPuerta * conversion * mezclaTiros
       : goles;
 
-    const errorLocal = Math.max(-tope, Math.min(tope, k * (objetivo(golesLocal, partido.tirosPuertaLocal) - esperadoLocal)));
-    const errorVisitante = Math.max(-tope, Math.min(tope, k * (objetivo(golesVisitante, partido.tirosPuertaVisitante) - esperadoVisitante)));
+    // Lo que la casa esperaba de cada equipo antes del partido es una
+    // observacion mucho menos ruidosa que el marcador. Con cuotas, el objetivo
+    // del aprendizaje se mezcla con ella: los ratings aprenden mas deprisa y
+    // sirven tambien para los partidos que no tienen cuotas.
+    const { mezclaMercado } = this.PARAMETROS;
+    let casa = null;
+    if (mezclaMercado > 0 && partido.cuotas && proyeccion && typeof Mercado !== "undefined") {
+      const lectura = Mercado.lectura(partido.cuotas, esperadoLocal + esperadoVisitante);
+      const mezcla = lectura && Mercado.mezclar(esperadoLocal, esperadoVisitante, lectura, { pesoDominio: 1, pesoTotal: 1 });
+      if (mezcla) casa = mezcla;
+    }
+    const conCasa = (valor, esperadoCasa) => casa ? valor * (1 - mezclaMercado) + esperadoCasa * mezclaMercado : valor;
+
+    const errorLocal = Math.max(-tope, Math.min(tope, k * (conCasa(objetivo(golesLocal, partido.tirosPuertaLocal), casa?.golesLocal) - esperadoLocal)));
+    const errorVisitante = Math.max(-tope, Math.min(tope, k * (conCasa(objetivo(golesVisitante, partido.tirosPuertaVisitante), casa?.golesVisitante) - esperadoVisitante)));
 
     local.atk = local.atk * (1 - regresion) + errorLocal;
     visitante.def = visitante.def * (1 - regresion) + errorLocal;
@@ -530,6 +586,7 @@ const Modelo = {
       });
     }
     estado.calibracion = json.calibracion || null;
+    estado.rachas = json.rachas || null;
     estado.generadoEn = json.generadoEn || null;
     return estado;
   },

@@ -121,6 +121,13 @@ const CONFIG = {
       placeholder: "",
       ejemplos: [],
     },
+    picks: {
+      tipo: "picks",
+      titulo: "Tus picks",
+      descripcion: "Lo que guardaste desde Oportunidades, resuelto solo, y cuánto acierta de verdad el modelo.",
+      placeholder: "",
+      ejemplos: [],
+    },
     rankings: {
       tipo: "ranking",
       titulo: "Ligas",

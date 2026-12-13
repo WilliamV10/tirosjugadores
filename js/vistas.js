@@ -115,6 +115,33 @@ const Vistas = {
     };
     // Piezas graficas de cada vista, debajo de las cifras
     const extras = [];
+    // Lo que dice la casa frente al modelo solo, cuando hay cuotas (agenda de ESPN)
+    if ((vista === "resultado" || vista === "goles") && p.mercado) {
+      const m = p.mercado;
+      const cuota = (v) => Number.isFinite(v) ? Formato.numero(v, 2) : "–";
+      const lecturas = vista === "resultado"
+        ? [["victoriaLocal", `1 · ${nombreA}`], ["empate", "X"], ["victoriaVisitante", `2 · ${nombreB}`]]
+        : [[`goles+${m.linea}`, `Más de ${Logica.textoLinea(m.linea ?? 2.5)}`], [`goles-${m.linea}`, `Menos de ${Logica.textoLinea(m.linea ?? 2.5)}`]];
+      const filas = lecturas.map(([clave, etiqueta]) => {
+        const l = Mercado.lecturaDeOpcion(clave, p);
+        const publicado = vista === "resultado"
+          ? { victoriaLocal: p.resultado.victoriaA, empate: p.resultado.empate, victoriaVisitante: p.resultado.victoriaB }[clave]
+          : (clave.includes("+") ? Logica.probabilidadSobre(p.resultado.totales, m.linea) : 100 - Logica.probabilidadSobre(p.resultado.totales, m.linea));
+        return l ? UI.el("tr", {}, [
+          UI.el("td", {}, [etiqueta]),
+          UI.el("td", { class: "num" }, [cuota(l.cuota)]),
+          UI.el("td", { class: "num" }, [porcentaje(l.casa)]),
+          UI.el("td", { class: "num" }, [porcentaje(l.modelo)]),
+          UI.el("td", { class: "num destacado" }, [porcentaje(publicado)]),
+          UI.el("td", { class: l.coincide ? "sube" : "baja" }, [l.coincide ? "coincide" : "no lo ve"]),
+        ]) : null;
+      }).filter(Boolean);
+      if (filas.length) {
+        extras.push(UI.el("h3", { class: "subtitulo-grafico" }, [`La casa (${m.cuotas?.fuente || "cuotas"}) frente al modelo`]),
+          UI.tabla(["", { texto: "Cuota", num: true }, { texto: "Casa", num: true }, { texto: "Modelo solo", num: true }, { texto: "Publicado", num: true }, "Lectura"], filas),
+          UI.el("p", { class: "nota" }, [`«Casa» es la probabilidad sin el margen (${Number.isFinite(m.margen1x2) ? Formato.numero(m.margen1x2 * 100, 1) + " %" : "–"} en el 1X2). «Publicado» mezcla el modelo con la casa: es la cifra de toda la ficha. Medido sobre años de cuotas de cierre, la casa acierta el reparto de fuerzas mejor que cualquier modelo de forma; cuando el modelo solo ve mucho más que ella, suele equivocarse el modelo.`]));
+      }
+    }
     if (vista === "resultado" && resultadoConcluyente) {
       extras.push(UI.el("h3", { class: "subtitulo-grafico" }, ["Marcador exacto"]),
         Graficos.mapaMarcadores(p.resultado.matriz, { nombreA, nombreB }));
@@ -506,6 +533,10 @@ const Vistas = {
     linea = null, alCambiarLinea = () => {},
     soloProbables = true, alCambiarFiltro = () => {},
     muestra = 10, alCambiarMuestra = () => {},
+    alGuardarPick = null, esPick = () => false,
+    rachas = {}, alGenerarRachas = () => {}, rachaTipo = "todas", rachaSoloSiguen = false, alCambiarRachas = () => {},
+    combinada = [], alCombinar = null, alVaciarCombinada = () => {}, alGuardarCombinada = () => {},
+    sinContraCasa = false, alCambiarContraCasa = () => {},
   } = {}) {
     const total = ligas.reduce((suma, liga) => suma + liga.partidos.length, 0);
     const pendientes = ligas.reduce((suma, liga) => suma + liga.partidos.filter((p) => p.estado === "pre").length, 0);
@@ -523,6 +554,9 @@ const Vistas = {
     ]);
     botonRadar.disabled = Boolean(radar.cargando);
     botonRadar.addEventListener("click", () => alGenerarRadar(selectorLiga.value));
+    const botonRachas = UI.el("button", { type: "button", class: "boton-secundario" }, [rachas.cargando ? "Buscando rachas…" : "Rachas"]);
+    botonRachas.disabled = Boolean(rachas.cargando);
+    botonRachas.addEventListener("click", () => alGenerarRachas(selectorLiga.value));
     const selectorMuestra = UI.el("select", { class: "agenda-filtro agenda-muestra", "aria-label": "Partidos usados al proyectar" }, [
       ...[5, 10, 15, 20].map((n) => UI.el("option", { value: n }, [`Muestra: últimos ${n}`])),
     ]);
@@ -544,7 +578,7 @@ const Vistas = {
           UI.el("h1", {}, [dia === 1 ? "Partidos de mañana" : "Partidos de hoy"]),
           UI.el("p", {}, [`${total} encuentros · ${ligas.length} competiciones · datos de ESPN`]),
         ]),
-        UI.el("div", { class: "agenda-controles" }, [selectorDia, selectorLiga, selectorMuestra, botonRadar]),
+        UI.el("div", { class: "agenda-controles" }, [selectorDia, selectorLiga, selectorMuestra, botonRachas, botonRadar]),
       ]),
       UI.el("div", { class: "agenda-resumen" }, [
         UI.el("div", {}, [UI.el("strong", {}, [String(total)]), UI.el("span", {}, ["partidos publicados"])]),
@@ -606,7 +640,11 @@ const Vistas = {
           : { opciones: familia.opciones };
         candidatas = grupo.opciones.map((o) => ({ ...o, familia: familia.clave, familiaNombre: familia.nombre }));
       }
-      const filtradas = soloProbables ? candidatas.filter((o) => o.probabilidad >= 50) : candidatas;
+      const probables = soloProbables ? candidatas.filter((o) => o.probabilidad >= 50) : candidatas;
+      // «La casa no lo ve»: el modelo solo veía 8+ puntos más que la casa.
+      const filtradas = sinContraCasa
+        ? probables.filter((o) => Mercado.lecturaDeOpcion(o.clave, r)?.coincide !== false)
+        : probables;
       if (!filtradas.length) return null;
       // Con el filtro puesto manda la probabilidad; sin él, la ventaja.
       const orden = soloProbables || pestanaActiva.criterio === "probabilidad"
@@ -653,6 +691,11 @@ const Vistas = {
     casilla.checked = soloProbables;
     casilla.addEventListener("change", () => alCambiarFiltro(casilla.checked));
     interruptor.append(casilla, UI.el("span", {}, ["Solo lo que tiene más del 50 % de pasar"]));
+    const interruptorCasa = UI.el("label", { class: "radar-filtro" }, []);
+    const casillaCasa = UI.el("input", { type: "checkbox" });
+    casillaCasa.checked = sinContraCasa;
+    casillaCasa.addEventListener("change", () => alCambiarContraCasa(casillaCasa.checked));
+    interruptorCasa.append(casillaCasa, UI.el("span", {}, ["Ocultar lo que la casa no ve (el modelo solo ve 8+ puntos más que la cuota)"]));
 
     /* Todas las familias de un partido, dentro del desplegable. */
     const tablaFamilias = (r) => UI.el("div", { class: "radar-familias" }, (r.familias || []).map((familia) =>
@@ -678,6 +721,7 @@ const Vistas = {
     const fichaOportunidad = ({ r, opcion }) => {
       const historico = opcion.historico;
       const distribucion = r.distribucionGoles;
+      const casa = Mercado.lecturaDeOpcion(opcion.clave, r);
       const etiquetas = [
         historico && historico.n
           ? `${historico.veces}/${historico.n} en su muestra reciente`
@@ -685,13 +729,43 @@ const Vistas = {
         `media de la liga ${pct(opcion.base)}`,
         `confianza ${r.confianza}`,
       ];
+      const etiquetaCasa = casa ? UI.el("span", {
+        class: `radar-etiqueta casa ${casa.coincide ? "coincide" : "no-ve"}`,
+        title: `La casa implica ${pct(casa.casa)} (sin margen); el modelo solo, antes de mezclarse con ella, daba ${pct(casa.modelo)}.`,
+      }, [`${casa.cuota ? Formato.numero(casa.cuota, 2) + " · " : ""}casa ${pct(casa.casa)} · ${casa.coincide ? "la casa coincide" : "la casa no lo ve"}`]) : null;
+      const guardado = esPick(r.eventId, opcion.clave);
+      const botonPick = alGuardarPick ? UI.el("button", {
+        type: "button", class: `radar-guardar ${guardado ? "guardado" : ""}`.trim(),
+        "aria-pressed": String(guardado), title: guardado ? "Ya está en tus picks" : "Guardar para seguir si acierta",
+      }, [guardado ? "★ Guardado" : "☆ Guardar pick"]) : null;
+      const enCombinada = combinada.some((s) => s.eventId === r.eventId && s.opcion.clave === opcion.clave);
+      const botonCombinar = alCombinar && r.fecha && new Date(r.fecha) > new Date() ? UI.el("button", {
+        type: "button", class: `radar-guardar ${enCombinada ? "guardado" : ""}`.trim(), "aria-pressed": String(enCombinada),
+        title: "Añadir a la combinada (una por partido)",
+      }, [enCombinada ? "− Combinada" : "+ Combinada"]) : null;
+      botonCombinar?.addEventListener("click", (evento) => {
+        evento.preventDefault();
+        evento.stopPropagation();
+        alCombinar(opcion, r);
+      });
+      botonPick?.addEventListener("click", (evento) => {
+        evento.preventDefault();
+        evento.stopPropagation();
+        if (alGuardarPick(opcion, r)) {
+          botonPick.textContent = "★ Guardado";
+          botonPick.classList.add("guardado");
+          botonPick.setAttribute("aria-pressed", "true");
+        }
+      });
       return UI.el("details", { class: "radar-oportunidad" }, [
         UI.el("summary", {}, [
           UI.el("div", { class: "radar-cabecera" }, [
             UI.el("span", { class: "radar-partido" }, [r.partido]),
             UI.el("strong", { class: "radar-titular" }, [opcion.nombre]),
-            UI.el("div", { class: "radar-etiquetas" }, etiquetas.map((texto) =>
-              UI.el("span", { class: "radar-etiqueta" }, [texto]))),
+            UI.el("div", { class: "radar-etiquetas" }, [
+              ...etiquetas.map((texto) => UI.el("span", { class: "radar-etiqueta" }, [texto])),
+              ...(etiquetaCasa ? [etiquetaCasa] : []),
+            ]),
           ]),
           UI.el("div", { class: "radar-cifras" }, [
             UI.el("strong", { class: "radar-prob" }, [pct(opcion.probabilidad)]),
@@ -699,6 +773,7 @@ const Vistas = {
               class: opcion.ventaja >= 5 ? "radar-ventaja sube" : opcion.ventaja <= -5 ? "radar-ventaja baja" : "radar-ventaja",
             }, [`${signo(opcion.ventaja)} sobre la media`]),
             UI.el("span", { class: "radar-competicion" }, [r.competicion]),
+            ...(botonPick || botonCombinar ? [UI.el("div", { class: "radar-acciones" }, [botonPick, botonCombinar].filter(Boolean))] : []),
           ]),
         ]),
         UI.el("div", { class: "radar-detalle-contenido" }, [
@@ -709,7 +784,7 @@ const Vistas = {
             ["Tiros a puerta", Number.isFinite(r.totalTirosPuerta) ? Formato.numero(r.totalTirosPuerta) : "–"],
             ["Tarjetas", Number.isFinite(r.totalTarjetas) ? Formato.numero(r.totalTarjetas) : "–"],
           ].map(([k, v]) => UI.el("div", {}, [UI.el("strong", {}, [String(v)]), UI.el("span", {}, [k])]))),
-          UI.el("p", { class: "nota" }, [`Ratings de ataque y defensa · ${r.motivoConfianza}.`]),
+          UI.el("p", { class: "nota" }, [`Ratings de ataque y defensa${r.mercado ? ` mezclados con las cuotas de ${r.mercado.cuotas?.fuente || "la casa"}` : ""} · ${r.motivoConfianza}.`]),
           tablaFamilias(r),
           ...(distribucion?.marcadores ? [UI.el("div", { class: "distribucion-marcadores" },
             distribucion.marcadores.map((m) => UI.el("span", {}, [`${m.marcador} · ${Formato.numero(m.probabilidad, 1)}%`])))] : []),
@@ -742,7 +817,35 @@ const Vistas = {
       ].map(([que, texto]) => UI.el("li", {}, [UI.el("strong", {}, [que]), UI.el("span", {}, [texto])]))),
     ]);
 
+    const resumenCombinada = Logica.combinada(combinada.map((s) => ({
+      probabilidad: s.opcion.probabilidad, cuota: Mercado.lecturaDeOpcion(s.opcion.clave, s.r)?.cuota ?? null,
+    })));
+    const panelCombinada = resumenCombinada ? (() => {
+      const vaciar = UI.el("button", { type: "button", class: "boton-secundario" }, ["Vaciar"]);
+      vaciar.addEventListener("click", alVaciarCombinada);
+      const guardar = UI.el("button", { type: "button", class: "boton-secundario" }, ["Guardar como picks"]);
+      guardar.addEventListener("click", () => { alGuardarCombinada(); guardar.textContent = "Guardadas ✓"; });
+      const c = resumenCombinada;
+      return UI.el("div", { class: "combinada" }, [
+        UI.el("div", { class: "combinada-cabecera" }, [
+          UI.el("strong", {}, [`Combinada de ${c.n}`]),
+          UI.el("div", { class: "agenda-controles" }, [guardar, vaciar]),
+        ]),
+        UI.el("ul", {}, combinada.map((s) => UI.el("li", {}, [
+          UI.el("span", {}, [`${s.r.partido} · `, UI.el("b", {}, [s.opcion.nombre])]), UI.el("strong", {}, [pct(s.opcion.probabilidad)]),
+        ]))),
+        UI.el("div", { class: "ventanas-grid" }, [
+          ["Probabilidad conjunta", pct(c.probabilidad)],
+          ["Cuota justa", Formato.numero(c.cuotaJusta, 2)],
+          ["Lectura prudente", `${pct(c.prudente)} · cuota ${Formato.numero(c.cuotaPrudente, 2)}`],
+          ["Cuota de la casa", c.cuotaCasa ? Formato.numero(c.cuotaCasa, 2) : "no todas tienen"],
+        ].map(([k, v]) => UI.el("div", {}, [UI.el("strong", {}, [v]), UI.el("span", {}, [k])]))),
+        UI.el("p", { class: "nota" }, ["Producto de las probabilidades (partidos distintos). La lectura prudente resta 4 puntos a cada selección: en los picks reales las señales de 60–80 % prometían unos puntos de más. Si la cuota de la casa queda por debajo de la prudente, no compensa."]),
+      ]);
+    })() : null;
+
     const panelRadar = calculados.length ? UI.tarjeta("Oportunidades", [
+      ...(panelCombinada ? [panelCombinada] : []),
       ...(ligaDelRadar ? [UI.el("h3", { class: "radar-liga" }, [ligaDelRadar.nombre])] : []),
       UI.el("p", { class: "radar-resumen" }, [
         `${calculados.length} ${calculados.length === 1 ? "partido analizado" : "partidos analizados"}`
@@ -751,6 +854,7 @@ const Vistas = {
       pestanas,
       ...(pestanasLinea ? [pestanasLinea] : []),
       interruptor,
+      interruptorCasa,
       ayuda,
       ...(radar.calibracion?.familias ? [UI.el("details", { class: "radar-ayuda" }, [
         UI.el("summary", {}, ["¿Cuánto acierta cada mercado?"]),
@@ -764,6 +868,49 @@ const Vistas = {
         `${descartados} ${descartados === 1 ? "partido queda" : "partidos quedan"} fuera: ninguna opción de este mercado llega al 50 %.`,
       ])] : []),
     ], { clase: "radar-panel" }) : null;
+
+    const panelRachas = rachas.items ? (() => {
+      const tipos = [{ clave: "todas", nombre: "Todas" }, ...Logica.TIPOS_RACHA.filter((t) => rachas.items.some((i) => i.tipo === t.clave))];
+      const visibles = rachas.items.filter((i) => (rachaTipo === "todas" || i.tipo === rachaTipo)
+        && (!rachaSoloSiguen || (Number.isFinite(i.siguio) && Number.isFinite(i.normal) && i.siguio - i.normal >= 5)));
+      const casilla = UI.el("input", { type: "checkbox" });
+      casilla.checked = rachaSoloSiguen;
+      casilla.addEventListener("change", () => alCambiarRachas({ rachaSoloSiguen: casilla.checked }));
+      const item = (i) => {
+        const diferencia = Number.isFinite(i.siguio) && Number.isFinite(i.normal) ? i.siguio - i.normal : null;
+        const boton = UI.el("button", { type: "button", class: "racha-item" }, [
+          UI.el("div", { class: "racha-cabecera" }, [
+            UI.avatar(i.equipo.logo, i.equipo.displayName, { escudo: true }),
+            UI.el("div", {}, [
+              UI.el("strong", {}, [i.equipo.displayName]),
+              UI.el("small", { class: "tenue bloque" }, [`${i.enCasa ? "en casa contra" : "fuera contra"} ${i.rival.displayName} · ${Formato.hora(i.partido.fecha)} · ${i.liga.nombre}`]),
+            ]),
+          ]),
+          UI.el("div", { class: "racha-cifras" }, [
+            UI.el("strong", {}, [`${i.nombre}: ${i.texto}`]),
+            UI.el("small", { class: diferencia >= 5 ? "sube" : diferencia <= -5 ? "baja" : "tenue" }, [
+              Number.isFinite(i.siguio)
+                ? `tras rachas así siguió el ${Graficos.pct(i.siguio)} (normal ${Graficos.pct(i.normal)}, ${i.casos.toLocaleString("es-ES")} casos)`
+                : Number.isFinite(i.normal) ? `lo normal es ${Graficos.pct(i.normal)}` : "",
+            ]),
+          ]),
+        ]);
+        boton.addEventListener("click", () => alAnalizar(i.partido, i.liga));
+        return boton;
+      };
+      return UI.tarjeta("Rachas de los que juegan", [
+        UI.el("div", { class: "radar-pestanas", role: "tablist", "aria-label": "Tipo de racha" }, tipos.map((t) => {
+          const activa = t.clave === rachaTipo;
+          const b = UI.el("button", { type: "button", role: "tab", class: activa ? "activa" : "", "aria-selected": String(activa) }, [t.nombre]);
+          b.addEventListener("click", () => alCambiarRachas({ rachaTipo: t.clave }));
+          return b;
+        })),
+        UI.el("label", { class: "radar-filtro" }, [casilla, UI.el("span", {}, ["Sólo las que suelen seguir (5+ puntos sobre lo normal)"])]),
+        visibles.length ? UI.el("div", { class: "rachas-lista" }, visibles.slice(0, 40).map(item))
+          : UI.el("p", { class: "nota" }, [rachas.cargando ? "Buscando…" : "Ninguna racha con este filtro."]),
+        UI.el("p", { class: "nota" }, [`${rachas.items.length} rachas de equipos que aún no han jugado: 4+ partidos seguidos o 5 de los últimos 6, sin amistosos. «Tras rachas así» es lo que pasó en toda la base el partido siguiente a una racha del mismo largo (8 o más se agrupan). Tocar una abre el análisis del partido.`]),
+      ], { clase: "radar-panel" });
+    })() : null;
 
     const primeraAbierta = Math.max(0, ligas.findIndex((liga) => liga.partidos.some((p) => p.estado === "in")));
     const bloques = ligas.map((liga, indiceLiga) => {
@@ -829,7 +976,7 @@ const Vistas = {
         if (selectorLiga.value !== "todas" && coincide) bloque.open = true;
       }
     });
-    this.pintar(cabecera, panelRadar || [], bloques.length ? bloques : UI.tarjeta("Sin encuentros publicados", [
+    this.pintar(cabecera, panelRadar || [], panelRachas || [], bloques.length ? bloques : UI.tarjeta("Sin encuentros publicados", [
       UI.el("p", { class: "nota" }, [dia === 1
         ? "ESPN todavía no ha publicado partidos para mañana. Puedes volver a Hoy desde el selector superior."
         : "ESPN no tiene encuentros publicados para hoy."]),
@@ -837,11 +984,116 @@ const Vistas = {
   },
 
   /* ============================================================
+     Picks guardados y su auditoría
+     ============================================================ */
+  picks(lista, { resolviendo = false, mensaje = "", filtro = "todos", alCambiarFiltro = () => {},
+    alQuitar = () => {}, alResolver = () => {}, alImportar = () => {} } = {}) {
+    const pct = (v) => Graficos.pct(v);
+    const auditoria = Picks.auditoria(lista);
+    const t = auditoria.total;
+    const signo = (v) => `${v >= 0 ? "+" : "−"}${Formato.numero(Math.abs(v), 2)}`;
+    const botonResolver = UI.el("button", { type: "button", class: "agenda-radar-boton" }, [resolviendo ? "Resolviendo…" : "Resolver pendientes"]);
+    botonResolver.disabled = resolviendo;
+    botonResolver.addEventListener("click", alResolver);
+    const exportar = UI.el("button", { type: "button", class: "boton-secundario" }, ["Exportar JSON"]);
+    exportar.addEventListener("click", () => {
+      const enlace = UI.el("a", {
+        href: URL.createObjectURL(new Blob([Picks.exportar()], { type: "application/json" })),
+        download: `picks-${new Date().toISOString().slice(0, 10)}.json`,
+      });
+      enlace.click();
+      setTimeout(() => URL.revokeObjectURL(enlace.href), 1000);
+    });
+    const archivo = UI.el("input", { type: "file", accept: "application/json,.json", hidden: "" });
+    archivo.addEventListener("change", async () => { if (archivo.files[0]) alImportar(await archivo.files[0].text()); });
+    const importar = UI.el("button", { type: "button", class: "boton-secundario" }, ["Importar…"]);
+    importar.addEventListener("click", () => archivo.click());
+
+    const cabecera = UI.el("section", { class: "agenda-encabezado" }, [
+      UI.el("div", { class: "agenda-titulo-fila" }, [
+        UI.el("div", {}, [UI.el("h1", {}, ["Tus picks"]),
+          UI.el("p", {}, ["Se guardan en este navegador desde Hoy → Buscar oportunidades → ☆ Guardar pick, y se resuelven solos al terminar el partido."])]),
+        UI.el("div", { class: "agenda-controles" }, [botonResolver, exportar, importar, archivo]),
+      ]),
+      UI.el("div", { class: "agenda-resumen" }, [
+        UI.el("div", {}, [UI.el("strong", {}, [String(lista.length)]), UI.el("span", {}, ["guardados"])]),
+        UI.el("div", {}, [UI.el("strong", {}, [t.n ? `${t.aciertos}/${t.n}` : "–"]), UI.el("span", {}, ["acertados"])]),
+        UI.el("div", {}, [UI.el("strong", {}, [t.n ? `${pct(t.prometido)} → ${pct(t.real)}` : "–"]), UI.el("span", {}, ["prometido → real"])]),
+        UI.el("div", {}, [UI.el("strong", { class: t.unidades > 0 ? "sube" : t.unidades < 0 ? "baja" : "" }, [t.conCuota ? `${signo(t.unidades)} u` : "–"]),
+          UI.el("span", {}, [t.conCuota ? `a la cuota de la casa · ${t.conCuota} picks` : "sin picks con cuota"])]),
+      ]),
+      ...(mensaje ? [UI.el("p", { class: "nota" }, [mensaje])] : []),
+    ]);
+    if (!lista.length) {
+      return this.pintar(cabecera, UI.tarjeta("Todavía no hay picks", [
+        UI.el("p", { class: "nota" }, ["Abre Partidos, pulsa «Buscar oportunidades» y guarda las señales que te interesen con ☆. Cuando terminen sus partidos verás aquí si acertaron y cuánto se separa lo que prometía el modelo de lo que pasó."]),
+      ]));
+    }
+    const tablaGrupos = (titulo, filas) => UI.tarjeta(titulo, UI.tabla(
+      ["", { texto: "Picks", num: true }, { texto: "Prometido", num: true }, { texto: "Real", num: true }, { texto: "Brecha", num: true }, { texto: "Con cuota", num: true }, { texto: "Unidades", num: true }],
+      filas.map((f) => {
+        const brecha = f.real - f.prometido;
+        return UI.el("tr", {}, [
+          UI.el("td", {}, [f.clave]),
+          UI.el("td", { class: "num" }, [String(f.n)]),
+          UI.el("td", { class: "num" }, [pct(f.prometido)]),
+          UI.el("td", { class: "num destacado" }, [pct(f.real)]),
+          UI.el("td", { class: `num ${brecha <= -5 ? "baja" : brecha >= 5 ? "sube" : ""}`.trim() }, [`${brecha >= 0 ? "+" : "−"}${Formato.numero(Math.abs(brecha), 0)}`]),
+          UI.el("td", { class: "num" }, [String(f.conCuota)]),
+          UI.el("td", { class: `num ${f.unidades > 0 ? "sube" : f.unidades < 0 ? "baja" : ""}`.trim() }, [f.conCuota ? signo(f.unidades) : "–"]),
+        ]);
+      }),
+    ));
+    const filtros = UI.segmentado({
+      etiqueta: "Estado de los picks",
+      opciones: [["todos", "Todos"], ["pendiente", "Pendientes"], ["acertado", "Acertados"], ["fallado", "Fallados"]],
+      valor: filtro, alCambiar: alCambiarFiltro,
+    });
+    const visibles = [...lista].filter((p) => filtro === "todos" || p.estado === filtro)
+      .sort((a, b) => new Date(b.fecha) - new Date(a.fecha));
+    const estado = { pendiente: ["Pendiente", ""], acertado: ["Acertado", "sube"], fallado: ["Fallado", "baja"], sin_dato: ["Sin dato", ""], sin_resultado: ["Sin resultado", ""] };
+    const tabla = UI.tablaPaginada(
+      ["Fecha", "Partido", "Pick", { texto: "Modelo", num: true }, { texto: "Casa", num: true }, { texto: "Cuota", num: true }, "Estado", ""],
+      visibles,
+      (p) => {
+        const quitar = UI.el("button", { type: "button", class: "boton-icono", title: "Quitar este pick", "aria-label": `Quitar ${p.nombre}` }, ["✕"]);
+        quitar.addEventListener("click", () => alQuitar(p.id));
+        const [texto, clase] = estado[p.estado] || [p.estado, ""];
+        return UI.el("tr", {}, [
+          UI.el("td", { class: "tenue" }, [Formato.fechaCorta(new Date(p.fecha))]),
+          UI.el("td", {}, [p.partido, UI.el("small", { class: "tenue bloque" }, [p.competicion || ""])]),
+          UI.el("td", {}, [p.nombre, ...(p.nota ? [UI.el("small", { class: "tenue bloque" }, [p.nota])] : [])]),
+          UI.el("td", { class: "num destacado" }, [pct(p.probabilidad)]),
+          UI.el("td", { class: "num" }, [Number.isFinite(p.casa) ? pct(p.casa) : "–"]),
+          UI.el("td", { class: "num" }, [Number.isFinite(p.cuota) ? Formato.numero(p.cuota, 2) : "–"]),
+          UI.el("td", { class: clase }, [texto, ...(p.marcador ? [UI.el("small", { class: "tenue bloque" }, [p.marcador])] : [])]),
+          UI.el("td", {}, [quitar]),
+        ]);
+      },
+      { porPagina: 15, etiqueta: "picks" },
+    );
+    this.pintar(
+      cabecera,
+      ...(t.n ? [
+        tablaGrupos("Por mercado", auditoria.porMercado),
+        tablaGrupos("Por lo que prometía", auditoria.porDecena),
+        UI.el("details", { class: "tarjeta analisis-desplegable" }, [
+          UI.el("summary", {}, [UI.el("strong", {}, ["Por competición"]), UI.el("span", {}, [`${auditoria.porLiga.length} competiciones`])]),
+          UI.el("div", { class: "analisis-avanzado-contenido" }, [tablaGrupos("Por competición", auditoria.porLiga)]),
+        ]),
+      ] : []),
+      UI.tarjeta("Picks guardados", [filtros, tabla,
+        UI.el("p", { class: "nota" }, [`${auditoria.pendientes} pendientes · ${auditoria.sinResultado} sin resultado o sin el dato del mercado. «Unidades»: apostando 1 a cada pick que tenía cuota de la casa. La brecha es real menos prometido: negativa, el modelo prometía de más.`])]),
+    );
+  },
+
+  /* ============================================================
      Vista 5 — comparativa cara a cara
      lado = { equipo, id, filas, filasTodas, perfil }
      ============================================================ */
   comparacion(ladoA, ladoB, cruces = [], filtroSede = "todos", {
-    pestana = "resumen", alCambiarPestana = () => {}, proyeccion = () => [],
+    pestana = "resumen", alCambiarPestana = () => {}, proyeccion = () => [], graficas = () => [],
+    exportar = null,
   } = {}) {
     const metricas = Logica.metricasComparadas(ladoA.perfil, ladoB.perfil);
     const ganadas = (cual) => metricas.filter((m) => m.gana === cual).length;
@@ -851,6 +1103,7 @@ const Vistas = {
     const pestanas = UI.pestanas([
       ["resumen", "Resumen"],
       ["proyeccion", "Proyección"],
+      ["graficas", "Gráficas"],
       ["historial", `Entre ellos · ${cruces.length}`],
       ["partidos", "Partidos"],
     ], pestana, alCambiarPestana, { etiqueta: "Apartado de la comparativa", clase: "pestanas-vista" });
@@ -861,11 +1114,36 @@ const Vistas = {
         this.contextoComparacion(ladoA, ladoB),
       ],
       proyeccion: () => [proyeccion()],
+      graficas: () => [graficas()],
       historial: () => [this.historial(ladoA, cruces, filtroSede), this.comunes(ladoA, ladoB)],
       partidos: () => [this.detallePorEquipo(ladoA, ladoB)],
     };
+    // Exportar: copia al portapapeles o descarga un archivo con todo
+    const herramientas = exportar ? (() => {
+      const copiar = UI.el("button", { type: "button", class: "boton-secundario" }, ["Copiar JSON"]);
+      const bajar = UI.el("button", { type: "button", class: "boton-secundario" }, ["Descargar JSON"]);
+      const texto = () => JSON.stringify(exportar(), null, 1).replace(/\\\//g, "/");
+      copiar.addEventListener("click", async () => {
+        try { await navigator.clipboard.writeText(texto()); copiar.textContent = "Copiado ✓"; }
+        catch { copiar.textContent = "No se pudo copiar"; }
+        setTimeout(() => { copiar.textContent = "Copiar JSON"; }, 2000);
+      });
+      bajar.addEventListener("click", () => {
+        const normalizar = (s) => Logica.normalizar(s).replace(/[^a-z0-9]+/g, "-");
+        const enlace = UI.el("a", {
+          href: URL.createObjectURL(new Blob([texto()], { type: "application/json" })),
+          download: `${normalizar(ladoA.equipo.displayName)}-vs-${normalizar(ladoB.equipo.displayName)}-${new Date().toISOString().slice(0, 10)}.json`,
+        });
+        enlace.click();
+        setTimeout(() => URL.revokeObjectURL(enlace.href), 1000);
+      });
+      return UI.el("div", { class: "herramientas-duelo" }, [
+        UI.el("span", { class: "tenue" }, ["Todo el análisis en JSON (para pegarlo en un chat u otra IA):"]), copiar, bajar,
+      ]);
+    })() : null;
     this.pintar(
       this.duelo(ladoA, ladoB, ganadas("a"), ganadas("b")),
+      ...(herramientas ? [herramientas] : []),
       pestanas,
       ...(contenido[pestana] || contenido.resumen)(),
     );
@@ -892,6 +1170,107 @@ const Vistas = {
       ...(control ? [control] : []),
       this.panelProyeccion(ladoA, ladoB, { ...opciones, vista }),
     ]);
+  },
+
+  /** Pestaña «Gráficas»: los partidos recientes de cada equipo, barra a barra,
+      con una linea que se mueve en vivo. Se repinta sola (no pasa por
+      App.render) para que el deslizador no pierda el foco al arrastrarlo.
+      `proyeccion` es la del partido de hoy, para poner al lado lo que el
+      modelo da a esa misma linea. */
+  graficasDuelo(ladoA, ladoB, { proyeccion = null, metrica = "golesTotal", lineas = {}, alCambiar = () => {} } = {}) {
+    const contenedor = UI.el("div", { class: "graficas-duelo" });
+    const estado = { metrica, lineas: { ...lineas } };
+    const pct = (v) => Graficos.pct(v);
+    const pintar = () => {
+      const m = Logica.metricaPartido(estado.metrica);
+      const linea = m.binaria ? null : (estado.lineas[m.clave] ?? m.linea);
+
+      const selector = UI.el("div", { class: "radar-pestanas", role: "tablist", "aria-label": "Métrica de las gráficas" },
+        Logica.METRICAS_PARTIDO.map((item) => {
+          const activa = item.clave === m.clave;
+          const boton = UI.el("button", { type: "button", role: "tab", class: activa ? "activa" : "", "aria-selected": String(activa) }, [item.corto]);
+          boton.addEventListener("click", () => {
+            if (activa) return;
+            estado.metrica = item.clave;
+            alCambiar({ metrica: estado.metrica, lineas: estado.lineas });
+            pintar();
+          });
+          return boton;
+        }));
+
+      // Deslizador: cada paso es una linea ,5. Al arrastrar se repintan solo
+      // las gráficas; al soltar se guarda la elección.
+      let control = null;
+      if (!m.binaria) {
+        const [desde, hasta] = m.rango;
+        const deslizador = UI.el("input", {
+          type: "range", min: String(desde), max: String(hasta), step: "1", value: String(linea),
+          "aria-label": `Línea de ${m.nombre.toLowerCase()}`, class: "deslizador-linea",
+        });
+        const rotulo = UI.el("strong", { class: "deslizador-valor" }, [`Más de ${Logica.textoLinea(linea)}`]);
+        deslizador.addEventListener("input", () => {
+          estado.lineas[m.clave] = Number(deslizador.value);
+          rotulo.textContent = `Más de ${Logica.textoLinea(estado.lineas[m.clave])}`;
+          pintarCuerpo();
+        });
+        deslizador.addEventListener("change", () => alCambiar({ metrica: estado.metrica, lineas: estado.lineas }));
+        control = UI.el("label", { class: "deslizador" }, [
+          UI.el("span", { class: "filtro-etiqueta" }, ["Línea"]), deslizador, rotulo,
+        ]);
+      }
+
+      const cuerpo = UI.el("div");
+      const pintarCuerpo = () => {
+        const lineaActual = m.binaria ? null : (estado.lineas[m.clave] ?? m.linea);
+        const seriesActuales = [ladoA, ladoB].map((lado) => Logica.seriePorPartido(lado.filas, m.clave, lineaActual));
+        const modeloActual = ["a", "b"].map((lado) => Logica.probabilidadModeloPartido(proyeccion, m.clave, lineaActual, lado));
+        const totales = seriesActuales.reduce((t, s) => ({ veces: t.veces + s.veces, n: t.n + s.n }), { veces: 0, n: 0 });
+        const esDelPartido = Boolean(m.partes) || m.binaria;
+        const texto = m.binaria ? "ambos marcan" : `más de ${Logica.textoLinea(lineaActual)} ${m.unidad}`;
+        const resumen = UI.el("div", { class: "graficas-resumen" }, [
+          ...[ladoA, ladoB].map((lado, i) => UI.el("div", { class: `graficas-dato ${i ? "b" : "a"}` }, [
+            UI.el("span", {}, [lado.equipo.displayName]),
+            UI.el("strong", {}, [seriesActuales[i].n ? `${seriesActuales[i].veces}/${seriesActuales[i].n}` : "–"]),
+            UI.el("small", {}, [seriesActuales[i].n
+              ? `${pct(seriesActuales[i].porcentaje)} · media ${Formato.numero(seriesActuales[i].media, 1)}`
+              : "sin datos"]),
+          ])),
+          ...(esDelPartido ? [UI.el("div", { class: "graficas-dato central" }, [
+            UI.el("span", {}, ["Entre los dos"]),
+            UI.el("strong", {}, [totales.n ? pct((totales.veces * 100) / totales.n) : "–"]),
+            UI.el("small", {}, [`${totales.veces} de ${totales.n} partidos`]),
+          ])] : []),
+          ...(modeloActual.some(Number.isFinite) ? [UI.el("div", { class: "graficas-dato modelo" }, [
+            UI.el("span", {}, ["El modelo, para este partido"]),
+            UI.el("strong", {}, [esDelPartido ? pct(modeloActual[0]) : `${pct(modeloActual[0])} · ${pct(modeloActual[1])}`]),
+            UI.el("small", {}, [esDelPartido ? texto : `${texto}: ${ladoA.equipo.displayName} · ${ladoB.equipo.displayName}`]),
+          ])] : []),
+        ]);
+        const graficas = UI.el("div", { class: "dos-graficos" }, [ladoA, ladoB].map((lado, i) => {
+          const s = seriesActuales[i];
+          return UI.el("div", { class: "grafica-equipo" }, [
+            UI.el("h3", {}, [UI.el("span", { class: `punto ${i ? "b" : "a"}` }), lado.equipo.displayName,
+              UI.el("small", {}, [s.n ? ` · ${s.veces} de ${s.n} ${m.binaria ? "con los dos marcando" : "por encima"}` : ""])]),
+            s.puntos.length ? Graficos.barrasPorPartido(s, { letra: i ? "b" : "a", nombre: lado.equipo.displayName })
+              : UI.el("p", { class: "nota" }, ["Sin partidos en la muestra."]),
+          ]);
+        }));
+        const leyenda = Graficos.leyenda(m.partes
+          ? [["a", "lo del equipo"], ["a-suave", "lo del rival"], ["atenuada", "no pasa la línea"]]
+          : [["a", m.nombre.toLowerCase()], ["atenuada", "no pasa la línea"]]);
+        cuerpo.replaceChildren(resumen, graficas, leyenda, UI.el("p", { class: "nota" }, [
+          `${m.nombre} en cada uno de los últimos partidos de la muestra (los filtros de arriba mandan: partidos, sede y competición). `
+          + "Toca o pasa el cursor por una barra para ver el partido. Un partido sin el dato sale con un guion y no cuenta."
+          + (modeloActual.some(Number.isFinite) ? " «El modelo» es la probabilidad para el partido de hoy a la misma línea." : ""),
+        ]));
+      };
+      pintarCuerpo();
+      contenedor.replaceChildren(UI.tarjeta(`Partido a partido · ${m.nombre}`, [
+        selector, ...(control ? [control] : []), cuerpo,
+      ], { clase: "grafico-envoltura" }));
+    };
+    pintar();
+    return contenedor;
   },
 
   comunes(ladoA, ladoB) {

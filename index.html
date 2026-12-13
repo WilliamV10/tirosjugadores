@@ -8,21 +8,23 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="styles.css?v=20261010-1">
+<link rel="stylesheet" href="styles.css?v=20261212-1">
 <!-- Scripts clásicos en orden de dependencia: así la página funciona también
      abriéndola con doble clic (los módulos ES los bloquea el navegador en file://) -->
-<script src="js/config.js?v=20261010-1" defer></script>
-<script src="js/formato.js?v=20261010-1" defer></script>
-<script src="js/logica.js?v=20261010-1" defer></script>
-<script src="js/modelo.js?v=20261010-1" defer></script>
-<script src="js/api.js?v=20261010-1" defer></script>
-<script src="js/fuente-local.js?v=20261010-1" defer></script>
-<script src="js/datos.js?v=20261010-1" defer></script>
-<script src="js/datos-jugadores.js?v=20261010-1" defer></script>
-<script src="js/ui.js?v=20261010-1" defer></script>
-<script src="js/graficos.js?v=20261010-1" defer></script>
-<script src="js/vistas.js?v=20261010-1" defer></script>
-<script src="js/app.js?v=20261010-1" defer></script>
+<script src="js/config.js?v=20261212-1" defer></script>
+<script src="js/formato.js?v=20261212-1" defer></script>
+<script src="js/logica.js?v=20261212-1" defer></script>
+<script src="js/mercado.js?v=20261212-1" defer></script>
+<script src="js/modelo.js?v=20261212-1" defer></script>
+<script src="js/api.js?v=20261212-1" defer></script>
+<script src="js/fuente-local.js?v=20261212-1" defer></script>
+<script src="js/datos.js?v=20261212-1" defer></script>
+<script src="js/datos-jugadores.js?v=20261212-1" defer></script>
+<script src="js/picks.js?v=20261212-1" defer></script>
+<script src="js/ui.js?v=20261212-1" defer></script>
+<script src="js/graficos.js?v=20261212-1" defer></script>
+<script src="js/vistas.js?v=20261212-1" defer></script>
+<script src="js/app.js?v=20261212-1" defer></script>
 </head>
 <body>
 <!-- Barra de la aplicación. En escritorio lleva la navegación entre modos;
@@ -56,6 +58,10 @@
       <button type="button" class="modo" data-modo="tiros">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><circle cx="12" cy="12" r="4"></circle><circle cx="12" cy="12" r="1.1" fill="currentColor" stroke="none"></circle></svg>
         <span>Jugador</span>
+      </button>
+      <button type="button" class="modo" data-modo="picks">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"></path></svg>
+        <span>Picks</span>
       </button>
       <button type="button" class="modo" data-modo="rankings">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V10h4v10M10 20V4h4v16M15 20v-7h4v7"></path></svg>
@@ -98,6 +104,10 @@
       <button type="button" class="tarjeta-modo" data-modo="tiros">
         <strong>Tiros de un jugador</strong>
         <span>Tiros y tiros a puerta, partido a partido.</span>
+      </button>
+      <button type="button" class="tarjeta-modo" data-modo="picks">
+        <strong>Tus picks</strong>
+        <span>Lo que guardaste, resuelto solo, y el acierto real del modelo.</span>
       </button>
       <button type="button" class="tarjeta-modo" data-modo="rankings">
         <strong>Ligas</strong>

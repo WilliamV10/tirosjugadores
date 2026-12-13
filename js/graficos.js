@@ -339,6 +339,79 @@ const Graficos = {
     ]);
   },
 
+  /* ---------- Partido a partido ----------
+     Una barra por partido de la muestra, del mas viejo (izquierda) al mas
+     reciente. En los totales del partido la barra se apila: abajo lo del
+     equipo con su color, encima lo del rival en el mismo tono aclarado. Las
+     que no pasan la linea se atenuan, y la linea va discontinua encima. */
+  barrasPorPartido(serie, { letra = "a", nombre = "" } = {}) {
+    const puntos = [...serie.puntos].reverse();
+    const { metrica, linea } = serie;
+    const valores = puntos.map((p) => p.valor ?? 0);
+    const maximo = Math.max(metrica.binaria ? 3 : linea + 1, ...valores);
+    const paso = maximo <= 5 ? 1 : maximo <= 12 ? 2 : maximo <= 25 ? 5 : 10;
+    const techo = Math.ceil(maximo / paso) * paso;
+    const lienzo = this.lienzo({ x: [0, Math.max(1, puntos.length)], y: [0, techo], alto: 190, clase: "lienzo-columnas lienzo-partidos" });
+    const ticks = [];
+    // La marca que cae pegada a la línea se calla: su etiqueta pisaría la de la línea.
+    for (let t = 0; t <= techo; t += paso) {
+      if (metrica.binaria || t === 0 || Math.abs(t - linea) > techo * 0.07) ticks.push(t);
+    }
+    lienzo.gridY(ticks);
+    if (!metrica.binaria) {
+      lienzo.area.append(UI.el("div", { class: "lienzo-referencia corte", style: `top:${lienzo.py(linea)}%` }, [
+        UI.el("span", {}, [`+${Logica.textoLinea(linea)}`]),
+      ]));
+    }
+    const ancho = 100 / Math.max(1, puntos.length);
+    const muchas = puntos.length > 12;
+    puntos.forEach((p, i) => {
+      const f = p.fila;
+      const columna = UI.el("div", {
+        class: `grupo-columnas partido ${p.pasa === false ? "no-pasa" : ""}`.trim(),
+        style: `left:${i * ancho}%;width:${ancho}%`,
+      });
+      const pila = UI.el("div", { class: "pila-partido" });
+      if (p.valor === null) {
+        pila.append(UI.el("span", { class: "barra-vacia" }, ["–"]));
+      } else if (p.partes) {
+        const [propio, rival] = p.partes;
+        if (rival > 0) pila.append(UI.el("span", { class: `segmento-partido rival ${letra}`, style: `height:${(rival / techo) * 100}%` }));
+        if (propio > 0) pila.append(UI.el("span", { class: `segmento-partido propio ${letra}`, style: `height:${(propio / techo) * 100}%` }));
+      } else if (p.valor > 0) {
+        pila.append(UI.el("span", { class: `segmento-partido propio ${letra}`, style: `height:${(p.valor / techo) * 100}%` }));
+      }
+      if (p.valor !== null) {
+        pila.append(UI.el("span", { class: "valor-partido", style: `bottom:calc(${(p.valor / techo) * 100}% + 3px)` }, [
+          p.partes && metrica.binaria ? `${p.partes[0]}-${p.partes[1]}` : String(p.valor),
+        ]));
+      }
+      const sede = f.enCasa ? "en casa" : "fuera";
+      const resultado = { W: "Victoria", D: "Empate", L: "Derrota" }[f.resultado] || "";
+      const hit = UI.el("span", { class: "grupo-hit", tabindex: "0", role: "img", "aria-label": `${Formato.fechaLarga(f.fecha)} contra ${f.rival}: ${p.valor ?? "sin dato"}` });
+      const dato = (valor) => Number.isFinite(valor) ? String(valor) : "–";
+      UI.conectarTooltip(hit, {
+        titulo: `${nombre} ${f.golesFavor}-${f.golesContra} ${f.rival}`,
+        sub: `${Formato.fechaLarga(f.fecha)} · ${sede} · ${f.competicion || ""} · ${resultado}`,
+        lineas: [
+          [p.pasa ? "azul" : "vacia", p.valor === null ? "sin dato" : (metrica.binaria ? (p.pasa ? "Sí" : "No") : String(p.valor)),
+            metrica.binaria ? "marcaron los dos" : `${metrica.unidad} · ${p.pasa ? "pasa" : "no pasa"} +${Logica.textoLinea(linea)}`],
+          ["vacia", `${dato(f.cornersFavor)}-${dato(f.cornersContra)}`, "córners (propios-rival)"],
+          ["vacia", `${dato(f.tirosPuerta)}/${dato(f.tiros)}`, "a puerta / tiros propios"],
+          ["vacia", `${dato(f.tarjetas)}-${dato(f.tarjetasContra)}`, "tarjetas (propias-rival)"],
+          ...(Number.isFinite(f.goles1t) ? [["vacia", `${f.goles1t}-${f.goles1tContra}`, "al descanso"]] : []),
+        ],
+      });
+      const ocultarFecha = muchas && (puntos.length - 1 - i) % 2 !== 0;
+      columna.append(pila, hit, UI.el("span", { class: `etiqueta-grupo ${ocultarFecha ? "oculta" : ""} ${(puntos.length - 1 - i) % 2 ? "alterna" : ""}`.replace(/\s+/g, " ").trim() }, [
+        UI.el("span", {}, [Formato.fechaCorta(f.fecha)]),
+        UI.el("small", {}, [`${f.enCasa ? "v" : "@"} ${Logica.abreviarEquipo(f.rival)}`]),
+      ]));
+      lienzo.area.append(columna);
+    });
+    return lienzo.nodo;
+  },
+
   /** Envuelve un componente con pestañas para que se repinte solo: cambiar de
       pestaña no pasa por App.render, asi un <details> abierto sigue abierto. */
   autonomo(construir) {

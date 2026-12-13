@@ -165,6 +165,9 @@ const Logica = {
           local: equipo(local),
           visitante: equipo(visitante),
           marcador: local.score !== undefined && visitante.score !== undefined ? `${local.score}-${visitante.score}` : null,
+          // Sólo antes de empezar: en juego ESPN publica cuotas en vivo, que ya
+          // saben lo que está pasando y no son una previa.
+          cuotas: (evento.status || "pre") === "pre" ? this.cuotasDeAgenda(evento.odds) : null,
         };
       }).filter(Boolean).sort((a, b) => a.fecha - b.fecha);
       return {
@@ -175,6 +178,23 @@ const Logica = {
         partidos,
       };
     }).filter((liga) => liga.partidos.length);
+  },
+
+  /** Cuotas de la agenda de ESPN (DraftKings, en formato americano) en la
+      forma que entiende Mercado: 1X2 y más/menos de la línea de la casa. */
+  cuotasDeAgenda(odds) {
+    if (!odds || typeof Mercado === "undefined") return null;
+    const decimal = (valor) => Mercado.decimalDesdeAmericana(valor);
+    const local = decimal(odds.home?.moneyLine ?? odds.homeTeamOdds?.moneyLine);
+    const empate = decimal(odds.draw?.moneyLine ?? odds.drawOdds?.moneyLine);
+    const visitante = decimal(odds.away?.moneyLine ?? odds.awayTeamOdds?.moneyLine);
+    const mas = decimal(odds.overOdds);
+    const menos = decimal(odds.underOdds);
+    const linea = Number(odds.overUnder);
+    const x12 = local && empate && visitante ? [local, empate, visitante] : null;
+    const ou = mas && menos && Number.isFinite(linea) ? { linea, mas, menos } : null;
+    if (!x12 && !ou) return null;
+    return { x12, ou, fuente: odds.provider?.name || "ESPN" };
   },
 
   /** Lee una estadistica de un competidor del marcador. Null si no viene. */
@@ -810,6 +830,8 @@ const Logica = {
       golesPrimeraA, golesPrimeraB, fraccionPrimera,
       primeraParte,
       origen,
+      // Cuotas de la casa con las que se mezclaron las tasas (Modelo.proyectar)
+      mercado: ratings?.mercado ?? null,
       confianza,
       comparabilidad,
       muestraResultadoA: contextoA.length,
@@ -1282,6 +1304,176 @@ const Logica = {
     return { n: conDatos.length, total: filas.length, tramos };
   },
 
+  /* ---------- Partido a partido con una linea ----------
+     La pestaña «Gráficas» de la comparativa (la «Líneas» de la app Android):
+     una barra por partido reciente de cada equipo, la linea elegida encima y
+     cuantas veces la paso. `partes` reparte los totales del partido entre lo
+     propio y lo del rival; `modelo` dice que probabilidad da la proyeccion
+     del partido de hoy a esa misma linea, para cada lado. */
+  METRICAS_PARTIDO: [
+    { clave: "golesTotal", nombre: "Goles del partido", corto: "Goles", unidad: "goles", linea: 2.5, rango: [0.5, 6.5],
+      partes: (f) => [f.golesFavor, f.golesContra] },
+    { clave: "golesFavor", nombre: "Goles marcados", corto: "Marcados", unidad: "goles", linea: 1.5, rango: [0.5, 4.5],
+      valor: (f) => f.golesFavor },
+    { clave: "golesContra", nombre: "Goles encajados", corto: "Encajados", unidad: "goles", linea: 0.5, rango: [0.5, 4.5],
+      valor: (f) => f.golesContra },
+    { clave: "ambos", nombre: "Ambos marcan", corto: "Ambos marcan", unidad: "goles", binaria: true,
+      partes: (f) => [f.golesFavor, f.golesContra], pasa: (f) => f.golesFavor > 0 && f.golesContra > 0 },
+    { clave: "goles1tTotal", nombre: "Goles en la 1ª parte", corto: "1ª parte", unidad: "goles", linea: 0.5, rango: [0.5, 3.5],
+      partes: (f) => [f.goles1t, f.goles1tContra] },
+    { clave: "cornersTotal", nombre: "Córners del partido", corto: "Córners", unidad: "córners", linea: 9.5, rango: [5.5, 14.5],
+      partes: (f) => [f.cornersFavor, f.cornersContra] },
+    { clave: "cornersFavor", nombre: "Córners propios", corto: "Córners propios", unidad: "córners", linea: 4.5, rango: [1.5, 9.5],
+      valor: (f) => f.cornersFavor },
+    { clave: "cornersContra", nombre: "Córners del rival", corto: "Córners rival", unidad: "córners", linea: 4.5, rango: [1.5, 9.5],
+      valor: (f) => f.cornersContra },
+    { clave: "tirosPuerta", nombre: "Tiros a puerta propios", corto: "A puerta", unidad: "a puerta", linea: 3.5, rango: [0.5, 9.5],
+      valor: (f) => f.tirosPuerta },
+    { clave: "tiros", nombre: "Tiros totales propios", corto: "Tiros", unidad: "tiros", linea: 11.5, rango: [4.5, 22.5],
+      valor: (f) => f.tiros },
+    { clave: "tarjetasTotal", nombre: "Tarjetas del partido", corto: "Tarjetas", unidad: "tarjetas", linea: 4.5, rango: [1.5, 9.5],
+      partes: (f) => [f.tarjetas, f.tarjetasContra] },
+    { clave: "tarjetas", nombre: "Tarjetas propias", corto: "Tarjetas propias", unidad: "tarjetas", linea: 1.5, rango: [0.5, 5.5],
+      valor: (f) => f.tarjetas },
+  ],
+
+  metricaPartido(clave) {
+    return this.METRICAS_PARTIDO.find((m) => m.clave === clave) || this.METRICAS_PARTIDO[0];
+  },
+
+  /** Cada partido de la muestra con su valor y si paso la linea. Un partido
+      sin el dato se enseña vacio y no cuenta: un hueco no es «no pasó». */
+  seriePorPartido(filas, clave, linea) {
+    const metrica = this.metricaPartido(clave);
+    const puntos = filas.map((fila) => {
+      const partes = metrica.partes ? metrica.partes(fila) : null;
+      const valor = partes
+        ? (partes.every(Number.isFinite) ? partes[0] + partes[1] : null)
+        : (Number.isFinite(metrica.valor(fila)) ? metrica.valor(fila) : null);
+      const pasa = valor === null ? null : metrica.binaria ? metrica.pasa(fila) : valor > linea;
+      return { fila, valor, partes: partes?.every(Number.isFinite) ? partes : null, pasa };
+    });
+    const conDato = puntos.filter((p) => p.valor !== null);
+    const veces = conDato.filter((p) => p.pasa).length;
+    return {
+      metrica, linea, puntos,
+      n: conDato.length, veces,
+      porcentaje: conDato.length ? (veces * 100) / conDato.length : null,
+      media: conDato.length ? conDato.reduce((s, p) => s + p.valor, 0) / conDato.length : null,
+    };
+  },
+
+  /** Lo que da la proyeccion del partido para la misma metrica y linea.
+      `lado` "a" es el local de la proyeccion. Null si el modelo no la cubre
+      (los tiros totales no se modelan). */
+  probabilidadModeloPartido(proyeccion, clave, linea, lado) {
+    if (!proyeccion?.resultado) return null;
+    const propio = lado === "a";
+    const poisson = (lambda) => this.probabilidadEquipo(lambda, linea);
+    const conteo = (lambda, dispersion) => this.probabilidadEquipo(lambda, linea, dispersion);
+    const valor = {
+      golesTotal: () => this.probabilidadSobre(proyeccion.resultado.totales, linea),
+      ambos: () => proyeccion.resultado.ambos,
+      goles1tTotal: () => proyeccion.primeraParte ? this.probabilidadSobre(proyeccion.primeraParte.totales, linea) : null,
+      golesFavor: () => poisson(propio ? proyeccion.golesA : proyeccion.golesB),
+      golesContra: () => poisson(propio ? proyeccion.golesB : proyeccion.golesA),
+      cornersTotal: () => proyeccion.distribucionCorners ? this.probabilidadSobre(proyeccion.distribucionCorners.totales, linea) : null,
+      cornersFavor: () => conteo(propio ? proyeccion.cornersA : proyeccion.cornersB, this.DISPERSION.corners),
+      cornersContra: () => conteo(propio ? proyeccion.cornersB : proyeccion.cornersA, this.DISPERSION.corners),
+      tirosPuerta: () => conteo(propio ? proyeccion.tirosPuertaA : proyeccion.tirosPuertaB, this.DISPERSION.tiros),
+      tarjetasTotal: () => proyeccion.distribucionTarjetas ? this.probabilidadSobre(proyeccion.distribucionTarjetas.totales, linea) : null,
+      tarjetas: () => conteo(propio ? proyeccion.tarjetasA : proyeccion.tarjetasB, this.DISPERSION.tarjetas),
+    }[clave];
+    const resultado = valor ? valor() : null;
+    return Number.isFinite(resultado) ? resultado : null;
+  },
+
+  /* ---------- Rachas ----------
+     Las de la app Android (Más → Rachas): 4+ partidos seguidos o 5 de los
+     últimos 6. Cada tipo es una prueba sobre una fila; null = el partido no
+     trae el dato (no corta ni alarga la racha). */
+  TIPOS_RACHA: [
+    { clave: "gana", nombre: "Gana", prueba: (f) => f.resultado === "W" },
+    { clave: "noPierde", nombre: "No pierde", prueba: (f) => f.resultado !== "L" },
+    { clave: "noGana", nombre: "No gana", prueba: (f) => f.resultado !== "W" },
+    { clave: "pierde", nombre: "Pierde", prueba: (f) => f.resultado === "L" },
+    { clave: "marca", nombre: "Marca", prueba: (f) => f.golesFavor > 0 },
+    { clave: "noMarca", nombre: "No marca", prueba: (f) => f.golesFavor === 0 },
+    { clave: "porteriaCero", nombre: "Portería a cero", prueba: (f) => f.golesContra === 0 },
+    { clave: "encaja", nombre: "Encaja", prueba: (f) => f.golesContra > 0 },
+    { clave: "ambos", nombre: "Ambos marcan", prueba: (f) => f.golesFavor > 0 && f.golesContra > 0 },
+    { clave: "mas25", nombre: "Más de 2,5 goles", prueba: (f) => f.golesFavor + f.golesContra > 2.5 },
+    { clave: "menos25", nombre: "Menos de 2,5 goles", prueba: (f) => f.golesFavor + f.golesContra < 2.5 },
+    { clave: "mas95Corners", nombre: "Más de 9,5 córners", prueba: (f) => Number.isFinite(f.cornersFavor) && Number.isFinite(f.cornersContra) ? f.cornersFavor + f.cornersContra > 9.5 : null },
+    { clave: "mas45CornersPropios", nombre: "Más de 4,5 córners propios", prueba: (f) => Number.isFinite(f.cornersFavor) ? f.cornersFavor > 4.5 : null },
+  ],
+
+  /** Largo de la racha consecutiva y cuántas de las últimas 6 cumplen.
+      `filas` del más reciente al más antiguo. */
+  _medirRacha(filas, prueba) {
+    let seguidas = 0;
+    let cortada = false;
+    let ultimas = 0, contadas = 0;
+    for (const fila of filas) {
+      const r = prueba(fila);
+      if (r === null) continue;
+      if (contadas < 6) { contadas++; if (r) ultimas++; }
+      if (!cortada) { if (r) seguidas++; else cortada = true; }
+      if (cortada && contadas >= 6) break;
+    }
+    return { seguidas, ultimas, contadas };
+  },
+
+  /** Rachas activas de un equipo. `continuacion` (modelo.json) dice qué pasó
+      en toda la base el partido siguiente a rachas del mismo largo. */
+  rachasActivas(filas, { continuacion = null, minimo = 4 } = {}) {
+    const salida = [];
+    for (const tipo of this.TIPOS_RACHA) {
+      const { seguidas, ultimas, contadas } = this._medirRacha(filas, tipo.prueba);
+      const consecutiva = seguidas >= minimo;
+      const casi = !consecutiva && contadas >= 6 && ultimas >= 5;
+      if (!consecutiva && !casi) continue;
+      const datos = continuacion?.[tipo.clave];
+      const tramo = consecutiva && datos ? datos.largos?.[String(Math.min(8, seguidas))] : null;
+      salida.push({
+        tipo: tipo.clave, nombre: tipo.nombre, seguidas, ultimas, consecutiva,
+        texto: consecutiva ? `${seguidas} seguidos` : `${ultimas} de los últimos 6`,
+        normal: datos?.normal ?? null,
+        siguio: tramo && tramo.n >= 30 ? (tramo.si * 100) / tramo.n : null,
+        casos: tramo?.n ?? 0,
+      });
+    }
+    return salida;
+  },
+
+  /** Qué pasó tras cada largo de racha en un histórico completo. `listas`:
+      por equipo, sus filas del más ANTIGUO al más reciente. Se recorre una
+      vez (bd/generar-modelo.js) y se publica en modelo.json. */
+  continuacionDeRachas(listas) {
+    const salida = {};
+    for (const tipo of this.TIPOS_RACHA) {
+      const largos = {};
+      let si = 0, n = 0;
+      for (const filas of listas) {
+        let racha = 0;
+        for (const fila of filas) {
+          const r = tipo.prueba(fila);
+          if (r === null) continue;
+          n++; if (r) si++;
+          if (racha >= 4) {
+            const clave = String(Math.min(8, racha));
+            largos[clave] = largos[clave] || { n: 0, si: 0 };
+            largos[clave].n++;
+            if (r) largos[clave].si++;
+          }
+          racha = r ? racha + 1 : 0;
+        }
+      }
+      salida[tipo.clave] = { normal: n ? Number(((si * 100) / n).toFixed(1)) : null, largos };
+    }
+    return salida;
+  },
+
   /** Lo normal en una competicion: la vara de medir de cualquier cifra de
       un partido suyo. Solo con partidos jugados y, en cada mercado, solo con
       los que traen el dato — un hueco no cuenta como «no pasó». */
@@ -1517,7 +1709,154 @@ const Logica = {
     };
   },
 
+  /** Resuelve cualquier clave del catalogo contra un partido ya jugado
+      { golesLocal, golesVisitante, cornersLocal, …, tarjetasLocal, golesPrimeraLocal… }.
+      Devuelve true, false o null si el partido no trae el dato. La usan el
+      backtest (bd/comun.js) y el seguimiento de picks: una sola regla. */
+  resolverClave(clave, p) {
+    const hayPrimera = Number.isFinite(p.golesPrimeraLocal) && Number.isFinite(p.golesPrimeraVisitante);
+    const fijos = {
+      victoriaLocal: p.golesLocal > p.golesVisitante,
+      empate: p.golesLocal === p.golesVisitante,
+      victoriaVisitante: p.golesLocal < p.golesVisitante,
+      ambosSi: p.golesLocal > 0 && p.golesVisitante > 0,
+      ambosNo: !(p.golesLocal > 0 && p.golesVisitante > 0),
+      descansoLocal: hayPrimera ? p.golesPrimeraLocal > p.golesPrimeraVisitante : null,
+      descansoEmpate: hayPrimera ? p.golesPrimeraLocal === p.golesPrimeraVisitante : null,
+      descansoVisitante: hayPrimera ? p.golesPrimeraLocal < p.golesPrimeraVisitante : null,
+    };
+    if (clave in fijos) return fijos[clave];
+
+    const partes = this.partirClave(clave);
+    if (!partes) return null;
+    const { familia, direccion, linea } = partes;
+    const par = (a, b) => Number.isFinite(a) && Number.isFinite(b);
+    const hayCorners = par(p.cornersLocal, p.cornersVisitante);
+    const hayTiros = par(p.tirosPuertaLocal, p.tirosPuertaVisitante);
+    const hayTarjetas = par(p.tarjetasLocal, p.tarjetasVisitante);
+    const valores = {
+      goles: p.golesLocal + p.golesVisitante,
+      golesPrimera: hayPrimera ? p.golesPrimeraLocal + p.golesPrimeraVisitante : null,
+      corners: hayCorners ? p.cornersLocal + p.cornersVisitante : null,
+      cornersLocal: hayCorners ? p.cornersLocal : null,
+      cornersVisitante: hayCorners ? p.cornersVisitante : null,
+      tiros: hayTiros ? p.tirosPuertaLocal + p.tirosPuertaVisitante : null,
+      tirosLocal: hayTiros ? p.tirosPuertaLocal : null,
+      tirosVisitante: hayTiros ? p.tirosPuertaVisitante : null,
+      tarjetas: hayTarjetas ? p.tarjetasLocal + p.tarjetasVisitante : null,
+      tarjetasLocal: hayTarjetas ? p.tarjetasLocal : null,
+      tarjetasVisitante: hayTarjetas ? p.tarjetasVisitante : null,
+    };
+    const valor = valores[familia];
+    if (valor === null || valor === undefined) return null;
+    const superada = valor > linea;
+    return direccion === "+" ? superada : !superada;
+},
+
+  /** Todo lo de una comparativa en JSON, para pegarlo en un chat u otra IA
+      (el «Exportar todo en JSON» de la app Android). Falta = null. */
+  exportarComparativa(ladoA, ladoB, { cruces = [], proyeccion = null, partido = null, cuotas = null, filtros = {} } = {}) {
+    const r = (v, d = 2) => Number.isFinite(v) ? Number(v.toFixed(d)) : null;
+    const fila = (f) => ({
+      fecha: f.fecha instanceof Date ? f.fecha.toISOString().slice(0, 10) : f.fecha,
+      competicion: f.competicion, rival: f.rival, sede: f.enCasa ? "casa" : "fuera",
+      resultado: { W: "V", D: "E", L: "D" }[f.resultado] || f.resultado,
+      goles: [f.golesFavor, f.golesContra], goles_descanso: Number.isFinite(f.goles1t) ? [f.goles1t, f.goles1tContra] : null,
+      corners: Number.isFinite(f.cornersFavor) ? [f.cornersFavor, f.cornersContra] : null,
+      tiros: Number.isFinite(f.tiros) ? [f.tiros, f.tirosContra ?? null] : null,
+      tiros_puerta: Number.isFinite(f.tirosPuerta) ? [f.tirosPuerta, f.tirosPuertaContra ?? null] : null,
+      tarjetas: Number.isFinite(f.tarjetas) ? [f.tarjetas, f.tarjetasContra] : null,
+      posesion: r(f.posesion, 1),
+    });
+    const equipo = (lado) => {
+      const p = lado.perfil || this.perfil(lado.filas);
+      return {
+        nombre: lado.equipo.displayName, id: lado.id,
+        resumen: {
+          partidos: p.n, victorias: p.victorias, empates: p.empates, derrotas: p.derrotas,
+          puntos_por_partido: r(p.puntosPorPartido), goles_favor: r(p.golesFavor), goles_contra: r(p.golesContra),
+          corners_favor: r(p.cornersFavor), corners_contra: r(p.cornersContra), tiros: r(p.tiros),
+          tiros_contra: r(p.tirosContra), tiros_puerta: r(p.tirosPuerta), posesion: r(p.posesion, 1),
+          tarjetas: r(p.tarjetas), tarjetas_contra: r(p.tarjetasContra),
+          porterias_a_cero: p.porteriasCero, ambos_marcan: p.ambosMarcan,
+        },
+        partidos: lado.filas.map(fila),
+      };
+    };
+    let modelo = null;
+    if (proyeccion?.resultado) {
+      const res = proyeccion.resultado;
+      const lineas = (dist, desde, hasta) => {
+        if (!dist) return null;
+        const salida = {};
+        for (let l = desde; l <= hasta; l++) salida[`mas_${l}_5`] = r(this.probabilidadSobre(dist.totales, l + 0.5), 1);
+        return salida;
+      };
+      modelo = {
+        origen: proyeccion.origen, confianza: proyeccion.confianza?.etiqueta ?? null,
+        mezclado_con_la_casa: Boolean(proyeccion.mercado),
+        resultado_1x2: { local: r(res.victoriaA, 1), empate: r(res.empate, 1), visitante: r(res.victoriaB, 1) },
+        marcadores_probables: (res.marcadores || []).map((m) => ({ marcador: m.marcador, probabilidad: r(m.probabilidad, 1) })),
+        medias_esperadas: {
+          goles: [r(proyeccion.golesA), r(proyeccion.golesB)], corners: [r(proyeccion.cornersA), r(proyeccion.cornersB)],
+          tiros_puerta: [r(proyeccion.tirosPuertaA), r(proyeccion.tirosPuertaB)], tarjetas: [r(proyeccion.tarjetasA), r(proyeccion.tarjetasB)],
+          goles_primera_parte: [r(proyeccion.golesPrimeraA), r(proyeccion.golesPrimeraB)],
+        },
+        ambos_marcan: r(res.ambos, 1),
+        goles: lineas(res, 0, 5), corners: lineas(proyeccion.distribucionCorners, 6, 13),
+        tarjetas: lineas(proyeccion.distribucionTarjetas, 2, 7), tiros_puerta: lineas(proyeccion.distribucionTiros, 4, 12),
+        primera_parte: lineas(proyeccion.primeraParte, 0, 2),
+        modelo_solo_sin_casa: proyeccion.mercado
+          ? { goles: [r(proyeccion.mercado.golesModeloLocal), r(proyeccion.mercado.golesModeloVisitante)] } : null,
+      };
+    }
+    const c = cuotas && typeof Mercado !== "undefined" ? Mercado.normalizar(cuotas) : null;
+    return {
+      formato: 1, generado: new Date().toISOString(), fuente: "MatchData (datos de ESPN y football-data.co.uk)",
+      partido: partido ? {
+        id: partido.eventId, fecha: partido.fecha instanceof Date ? partido.fecha.toISOString() : partido.fecha,
+        nota: "el equipo A juega en casa",
+      } : null,
+      filtros,
+      cuotas_de_la_casa: c ? { proveedor: c.fuente || null, x12: c.x12, mas_menos: c.ou } : null,
+      equipo_a: equipo(ladoA), equipo_b: equipo(ladoB),
+      enfrentamientos_directos: cruces.map(fila),
+      modelo,
+    };
+  },
+
+  /** Combinada: probabilidad conjunta (producto: partidos distintos son
+      independientes), cuota justa, cuota de la casa si todas la tienen y una
+      lectura prudente que resta 4 puntos a cada selección (la app Android:
+      las señales de 60–80 % prometen unos puntos de más). */
+  combinada(selecciones) {
+    if (!selecciones.length) return null;
+    const conjunta = selecciones.reduce((p, s) => p * (s.probabilidad / 100), 1);
+    const prudente = selecciones.reduce((p, s) => p * Math.max(0.01, (s.probabilidad - 4) / 100), 1);
+    const cuotas = selecciones.map((s) => s.cuota);
+    const casa = cuotas.every((c) => Number.isFinite(c)) ? cuotas.reduce((p, c) => p * c, 1) : null;
+    return {
+      n: selecciones.length,
+      probabilidad: conjunta * 100, prudente: prudente * 100,
+      cuotaJusta: 1 / conjunta, cuotaPrudente: 1 / prudente, cuotaCasa: casa,
+    };
+  },
+
   /** 2.5 -> "2,5". Las lineas se escriben con coma en toda la interfaz. */
+  /** Tres letras que distinguen al equipo: «Real Madrid» MAD, «Real Betis» BET,
+      «Manchester City» MCI, «Manchester United» MUN. Sin las siglas de club. */
+  abreviarEquipo(nombre) {
+    const GENERICAS = new Set(["real", "fc", "cf", "ac", "afc", "as", "sc", "cd", "ud", "sd", "rc", "rcd", "ca", "club",
+      "de", "del", "la", "el", "los", "las", "sv", "vfb", "vfl", "tsg", "fsv", "ss", "us", "cp", "fk", "sk", "if", "bk"]);
+    const palabras = String(nombre || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+      .split(/[\s.\-']+/).filter((p) => /[a-z]/i.test(p));
+    const utiles = palabras.filter((p) => !GENERICAS.has(p.toLowerCase()) && !/^\d/.test(p));
+    const base = utiles.length ? utiles : palabras;
+    if (!base.length) return "?";
+    const texto = base.length >= 2 && base[0].length > 3 ? base[0][0] + base[1].slice(0, 2) : base[0].slice(0, 3);
+    return texto.toUpperCase();
+  },
+
   textoLinea(valor) {
     return String(valor).replace(".", ",");
   },
