@@ -887,6 +887,7 @@ th.ordenable:focus-visible { outline-offset: -2px; }
 .leyenda .muestra.atenuada { background: var(--equipo-a); opacity: .32; }
 .grafica-equipo h3 { display: flex; align-items: center; gap: 6px; font-size: 14px; margin: 6px 0 0; }
 .grafica-equipo h3 small { color: var(--tinta-muted); font-weight: 500; }
+.graficas-duelo { display: grid; gap: 16px; }
 .graficas-resumen {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 12px 0 6px;
 }

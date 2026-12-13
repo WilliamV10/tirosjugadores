@@ -1183,10 +1183,9 @@ const Vistas = {
     const pct = (v) => Graficos.pct(v);
     const pintar = () => {
       const m = Logica.metricaPartido(estado.metrica);
-      const linea = m.binaria ? null : (estado.lineas[m.clave] ?? m.linea);
 
       const selector = UI.el("div", { class: "radar-pestanas", role: "tablist", "aria-label": "Métrica de las gráficas" },
-        Logica.METRICAS_PARTIDO.map((item) => {
+        Logica.METRICAS_PARTIDO.filter((item) => !item.oculta).map((item) => {
           const activa = item.clave === m.clave;
           const boton = UI.el("button", { type: "button", role: "tab", class: activa ? "activa" : "", "aria-selected": String(activa) }, [item.corto]);
           boton.addEventListener("click", () => {
@@ -1200,27 +1199,29 @@ const Vistas = {
 
       // Deslizador: cada paso es una linea ,5. Al arrastrar se repintan solo
       // las gráficas; al soltar se guarda la elección.
-      let control = null;
-      if (!m.binaria) {
-        const [desde, hasta] = m.rango;
+      const deslizadorDe = (metricaDe, alMover) => {
+        if (metricaDe.binaria) return null;
+        const [desde, hasta] = metricaDe.rango;
+        const inicial = estado.lineas[metricaDe.clave] ?? metricaDe.linea;
         const deslizador = UI.el("input", {
-          type: "range", min: String(desde), max: String(hasta), step: "1", value: String(linea),
-          "aria-label": `Línea de ${m.nombre.toLowerCase()}`, class: "deslizador-linea",
+          type: "range", min: String(desde), max: String(hasta), step: "1", value: String(inicial),
+          "aria-label": `Línea de ${metricaDe.nombre.toLowerCase()}`, class: "deslizador-linea",
         });
-        const rotulo = UI.el("strong", { class: "deslizador-valor" }, [`Más de ${Logica.textoLinea(linea)}`]);
+        const rotulo = UI.el("strong", { class: "deslizador-valor" }, [`Más de ${Logica.textoLinea(inicial)}`]);
         deslizador.addEventListener("input", () => {
-          estado.lineas[m.clave] = Number(deslizador.value);
-          rotulo.textContent = `Más de ${Logica.textoLinea(estado.lineas[m.clave])}`;
-          pintarCuerpo();
+          estado.lineas[metricaDe.clave] = Number(deslizador.value);
+          rotulo.textContent = `Más de ${Logica.textoLinea(estado.lineas[metricaDe.clave])}`;
+          alMover();
         });
         deslizador.addEventListener("change", () => alCambiar({ metrica: estado.metrica, lineas: estado.lineas }));
-        control = UI.el("label", { class: "deslizador" }, [
+        return UI.el("label", { class: "deslizador" }, [
           UI.el("span", { class: "filtro-etiqueta" }, ["Línea"]), deslizador, rotulo,
         ]);
-      }
+      };
 
-      const cuerpo = UI.el("div");
-      const pintarCuerpo = () => {
+      // Resumen, las dos gráficas y la leyenda de una métrica. Sirve para el
+      // total del partido y para la individual de debajo.
+      const bloque = (m, cuerpo, { conNota = true } = {}) => {
         const lineaActual = m.binaria ? null : (estado.lineas[m.clave] ?? m.linea);
         const seriesActuales = [ladoA, ladoB].map((lado) => Logica.seriePorPartido(lado.filas, m.clave, lineaActual));
         const modeloActual = ["a", "b"].map((lado) => Logica.probabilidadModeloPartido(proyeccion, m.clave, lineaActual, lado));
@@ -1258,16 +1259,34 @@ const Vistas = {
         const leyenda = Graficos.leyenda(m.partes
           ? [["a", "lo del equipo"], ["a-suave", "lo del rival"], ["atenuada", "no pasa la línea"]]
           : [["a", m.nombre.toLowerCase()], ["atenuada", "no pasa la línea"]]);
-        cuerpo.replaceChildren(resumen, graficas, leyenda, UI.el("p", { class: "nota" }, [
+        cuerpo.replaceChildren(resumen, graficas, leyenda, ...(conNota ? [UI.el("p", { class: "nota" }, [
           `${m.nombre} en cada uno de los últimos partidos de la muestra (los filtros de arriba mandan: partidos, sede y competición). `
           + "Toca o pasa el cursor por una barra para ver el partido. Un partido sin el dato sale con un guion y no cuenta."
           + (modeloActual.some(Number.isFinite) ? " «El modelo» es la probabilidad para el partido de hoy a la misma línea." : ""),
-        ]));
+        ])] : []));
       };
+      const cuerpo = UI.el("div");
+      const pintarCuerpo = () => bloque(m, cuerpo);
+      const control = deslizadorDe(m, pintarCuerpo);
       pintarCuerpo();
+
+      // Debajo del total, lo de cada equipo por su cuenta (la app Android pone
+      // los goles marcados bajo los goles del partido).
+      const individual = Logica.INDIVIDUAL_DE[m.clave] ? Logica.metricaPartido(Logica.INDIVIDUAL_DE[m.clave]) : null;
+      let tarjetaIndividual = null;
+      if (individual) {
+        const cuerpoIndividual = UI.el("div");
+        const pintarIndividual = () => bloque(individual, cuerpoIndividual, { conNota: false });
+        const controlIndividual = deslizadorDe(individual, pintarIndividual);
+        pintarIndividual();
+        tarjetaIndividual = UI.tarjeta(`Cada equipo por su cuenta · ${individual.nombre}`, [
+          ...(controlIndividual ? [controlIndividual] : []), cuerpoIndividual,
+          UI.el("p", { class: "nota" }, [`Sólo lo que hizo cada equipo, sin el rival: ${individual.nombre.toLowerCase()} partido a partido, con su propia línea.`]),
+        ], { clase: "grafico-envoltura grafica-individual" });
+      }
       contenedor.replaceChildren(UI.tarjeta(`Partido a partido · ${m.nombre}`, [
         selector, ...(control ? [control] : []), cuerpo,
-      ], { clase: "grafico-envoltura" }));
+      ], { clase: "grafico-envoltura" }), ...(tarjetaIndividual ? [tarjetaIndividual] : []));
     };
     pintar();
     return contenedor;

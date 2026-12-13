@@ -1321,6 +1321,9 @@ const Logica = {
       partes: (f) => [f.golesFavor, f.golesContra], pasa: (f) => f.golesFavor > 0 && f.golesContra > 0 },
     { clave: "goles1tTotal", nombre: "Goles en la 1ª parte", corto: "1ª parte", unidad: "goles", linea: 0.5, rango: [0.5, 3.5],
       partes: (f) => [f.goles1t, f.goles1tContra] },
+    // Sin pestaña propia: sale como gráfica individual bajo «1ª parte».
+    { clave: "goles1tFavor", nombre: "Goles propios en la 1ª parte", corto: "1ª parte propios", unidad: "goles", linea: 0.5, rango: [0.5, 2.5],
+      valor: (f) => f.goles1t, oculta: true },
     { clave: "cornersTotal", nombre: "Córners del partido", corto: "Córners", unidad: "córners", linea: 9.5, rango: [5.5, 14.5],
       partes: (f) => [f.cornersFavor, f.cornersContra] },
     { clave: "cornersFavor", nombre: "Córners propios", corto: "Córners propios", unidad: "córners", linea: 4.5, rango: [1.5, 9.5],
@@ -1336,6 +1339,12 @@ const Logica = {
     { clave: "tarjetas", nombre: "Tarjetas propias", corto: "Tarjetas propias", unidad: "tarjetas", linea: 1.5, rango: [0.5, 5.5],
       valor: (f) => f.tarjetas },
   ],
+
+  /** La métrica de un equipo que acompaña a cada total del partido: bajo
+      «Goles del partido» van los goles que marcó cada uno, como en la app
+      Android. Null si la métrica ya es de un equipo. */
+  INDIVIDUAL_DE: { golesTotal: "golesFavor", ambos: "golesFavor", goles1tTotal: "goles1tFavor",
+    cornersTotal: "cornersFavor", tarjetasTotal: "tarjetas" },
 
   metricaPartido(clave) {
     return this.METRICAS_PARTIDO.find((m) => m.clave === clave) || this.METRICAS_PARTIDO[0];
@@ -1375,6 +1384,7 @@ const Logica = {
       golesTotal: () => this.probabilidadSobre(proyeccion.resultado.totales, linea),
       ambos: () => proyeccion.resultado.ambos,
       goles1tTotal: () => proyeccion.primeraParte ? this.probabilidadSobre(proyeccion.primeraParte.totales, linea) : null,
+      goles1tFavor: () => poisson(propio ? proyeccion.golesPrimeraA : proyeccion.golesPrimeraB),
       golesFavor: () => poisson(propio ? proyeccion.golesA : proyeccion.golesB),
       golesContra: () => poisson(propio ? proyeccion.golesB : proyeccion.golesA),
       cornersTotal: () => proyeccion.distribucionCorners ? this.probabilidadSobre(proyeccion.distribucionCorners.totales, linea) : null,
